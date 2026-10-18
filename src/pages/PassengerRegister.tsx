@@ -176,10 +176,11 @@ type AppStep = 'profile' | 'otp' | 'credentials' | 'avatar';
 export const PassengerRegister: React.FC<PassengerRegisterProps> = ({ onRegistered, onBack }) => {
 
   // ── Step 1 state ─────────────────────────────────────────────────────────
-  const [fullName,  setFullName]  = useState('');
-  const [phone,     setPhone]     = useState('');
-  const [email,     setEmail]     = useState('');
-  const [emergency, setEmergency] = useState('');
+  const [fullName,       setFullName]       = useState('');
+  const [phone,          setPhone]          = useState('');
+  const [email,          setEmail]          = useState('');
+  const [emergencyName,  setEmergencyName]  = useState('');
+  const [emergencyPhone, setEmergencyPhone] = useState('');
 
   // ── OTP state ────────────────────────────────────────────────────────────
   const [otp, setOtp] = useState('');
@@ -212,8 +213,8 @@ export const PassengerRegister: React.FC<PassengerRegisterProps> = ({ onRegister
     phone:     formatPhone(phone),
     email:     email.trim() || undefined,
     role:      'user',
-    trustedContactName:  emergency.split('/')[0]?.trim() || '',
-    trustedContactPhone: formatPhone(emergency.split('/')[1]?.trim() || ''),
+    trustedContactName:  emergencyName.trim(),
+    trustedContactPhone: formatPhone(emergencyPhone),
     createdAt: new Date().toISOString(),
     ...overrides,
   });
@@ -319,38 +320,52 @@ export const PassengerRegister: React.FC<PassengerRegisterProps> = ({ onRegister
       const profile = buildProfile();
 
       if (supabase) {
-        // Update the OTP-authenticated user with email+password if email provided
+        // ── 1. Update auth user metadata ────────────────────────────────────
+        const authUpdatePayload: Parameters<typeof supabase.auth.updateUser>[0] = {
+          data: {
+            full_name:              fullName.trim(),
+            username:               profile.username,
+            phone:                  formatPhone(phone),
+            role:                   'passenger',
+            emergency_contact_name: emergencyName.trim(),
+            emergency_contact_phone: formatPhone(emergencyPhone),
+          },
+        };
         if (email.trim()) {
-          try {
-            await supabase.auth.updateUser({
-              email:    email.trim(),
-              password: password,
-              data: {
-                full_name:         fullName.trim(),
-                username:          profile.username,
-                phone:             formatPhone(phone),
-                role:              'passenger',
-                emergency_contact: emergency.trim(),
-              },
-            });
-          } catch {
-            // non-fatal — profile still saved locally
-          }
+          authUpdatePayload.email    = email.trim();
+          authUpdatePayload.password = password;
+        }
+        try {
+          await supabase.auth.updateUser(authUpdatePayload);
+        } catch (authErr) {
+          // non-fatal — proceed even if auth metadata update fails
+          console.warn('[PassengerRegister] auth.updateUser warning:', authErr);
+        }
+
+        // ── 2. Upsert into public.profiles ──────────────────────────────────
+        const { data: { user } } = await supabase.auth.getUser();
+        const userId = user?.id ?? profile.id;
+
+        const profilePayload = {
+          id:                      userId,
+          full_name:               fullName.trim(),
+          phone_number:            formatPhone(phone),
+          email:                   email.trim() || null,
+          emergency_contact_name:  emergencyName.trim() || null,
+          emergency_contact_phone: emergencyPhone.trim() ? formatPhone(emergencyPhone) : null,
+          role:                    'passenger',
+          username:                profile.username,
+        };
+
+        const { error: profileError } = await supabase
+          .from('profiles')
+          .upsert(profilePayload, { onConflict: 'id' });
+
+        if (profileError) {
+          // Log explicitly — do NOT swallow
+          console.error('[PassengerRegister] profiles upsert failed:', profileError);
         } else {
-          // No email — just update metadata
-          try {
-            await supabase.auth.updateUser({
-              data: {
-                full_name:         fullName.trim(),
-                username:          profile.username,
-                phone:             formatPhone(phone),
-                role:              'passenger',
-                emergency_contact: emergency.trim(),
-              },
-            });
-          } catch {
-            // non-fatal
-          }
+          console.log('[PassengerRegister] profiles upsert success for userId:', userId);
         }
       }
 
@@ -359,6 +374,7 @@ export const PassengerRegister: React.FC<PassengerRegisterProps> = ({ onRegister
       setPendingProfile(profile);
       setStep('avatar');
     } catch (err: any) {
+      console.error('[PassengerRegister] handleCredentialsSubmit error:', err);
       setError(err?.message || 'Something went wrong. Please try again.');
     } finally {
       setLoading(false);
@@ -416,7 +432,7 @@ export const PassengerRegister: React.FC<PassengerRegisterProps> = ({ onRegister
             <Field
               id="pr-fullname"
               label="Full Name"
-              placeholder="e.g. Kwame Mensah"
+              placeholder="John Doe"
               value={fullName}
               onChange={setFullName}
               required
@@ -448,12 +464,24 @@ export const PassengerRegister: React.FC<PassengerRegisterProps> = ({ onRegister
             />
 
             <Field
-              id="pr-emergency"
-              label="Emergency Contact"
-              hint="SOS Safety — format: Name / +233 XX XXX XXXX"
-              placeholder="e.g. Abena Asante / 054 000 0000"
-              value={emergency}
-              onChange={setEmergency}
+              id="pr-emergency-name"
+              label="Emergency Contact Name"
+              hint="SOS Safety — person to alert during emergencies"
+              placeholder="e.g. Jane Doe"
+              value={emergencyName}
+              onChange={setEmergencyName}
+              autoComplete="name"
+            />
+
+            <Field
+              id="pr-emergency-phone"
+              label="Emergency Contact Phone"
+              hint="Ghana format: +233 24 XXX XXXX"
+              type="tel"
+              placeholder="e.g. +233 24 123 4567"
+              value={emergencyPhone}
+              onChange={setEmergencyPhone}
+              autoComplete="tel"
             />
 
             {/* SOS note */}

@@ -131,7 +131,7 @@ export type RideStatus =
 
 export interface RideRequest {
   id: string;
-  passenger_id?: string;
+  passenger_id?: string | null;  // text NULLABLE in Supabase
   driver_id?: string | null;
   pickup_lat: number;
   pickup_lng: number;

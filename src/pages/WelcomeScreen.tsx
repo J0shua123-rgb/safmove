@@ -69,12 +69,12 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ onGo }) => {
     onDragStart(e.clientY);
   };
   const handleMouseMove = useCallback((e: MouseEvent) => onDragMove(e.clientY), [onDragMove]);
-  const handleMouseUp   = useCallback(() => onDragEnd(), [onDragEnd]);
+  const handleMouseUp = useCallback(() => onDragEnd(), [onDragEnd]);
 
   // Touch events
   const handleTouchStart = (e: React.TouchEvent) => onDragStart(e.touches[0].clientY);
-  const handleTouchMove  = (e: React.TouchEvent) => { e.preventDefault(); onDragMove(e.touches[0].clientY); };
-  const handleTouchEnd   = () => onDragEnd();
+  const handleTouchMove = (e: React.TouchEvent) => { e.preventDefault(); onDragMove(e.touches[0].clientY); };
+  const handleTouchEnd = () => onDragEnd();
 
   // Attach / detach global mouse listeners
   useEffect(() => {
@@ -89,11 +89,11 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ onGo }) => {
   }, [isDragging, handleMouseMove, handleMouseUp]);
 
   // ── Derived values ────────────────────────────────────────────────────────
-  const progress      = dragY / SLIDER_HEIGHT;             // 0 → 1
+  const progress = dragY / SLIDER_HEIGHT;             // 0 → 1
   const thumbTranslate = -dragY;                           // thumb moves UP
-  const trackFill     = dragY;                             // fill grows from bottom
-  const glowOpacity   = 0.35 + progress * 0.65;
-  const thumbScale    = isDragging ? 1.08 : 1;
+  const trackFill = dragY;                             // fill grows from bottom
+  const glowOpacity = 0.35 + progress * 0.65;
+  const thumbScale = isDragging ? 1.08 : 1;
 
   return (
     <div

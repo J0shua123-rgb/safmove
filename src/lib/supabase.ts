@@ -8,10 +8,119 @@ export const isSupabaseConfigured = Boolean(
   supabaseUrl && supabaseAnonKey && supabaseUrl.startsWith('http')
 );
 
+// ── Safe localStorage adapter ─────────────────────────────────────────────────
+// Supabase-js uses localStorage by default to persist auth sessions. If
+// localStorage is full (QuotaExceededError) or blocked (SecurityError /
+// private-browsing restrictions), the module would crash at startup.
+// We probe storage first and provide an in-memory fallback adapter that catches
+// QuotaExceededError or security exceptions at any time.
+
+function probeLocalStorage(): boolean {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return false;
+    const probe = '__safmove_ls_probe__';
+    window.localStorage.setItem(probe, '1');
+    window.localStorage.removeItem(probe);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function createSafeStorage(): Storage {
+  const memoryStore = new Map<string, string>();
+  let useLocalStorage = probeLocalStorage();
+
+  if (!useLocalStorage) {
+    console.warn(
+      '[SafMove] localStorage is unavailable or full — auth sessions and local cache will be stored in memory.'
+    );
+  }
+
+  return {
+    get length(): number {
+      if (useLocalStorage && typeof window !== 'undefined' && window.localStorage) {
+        try {
+          return window.localStorage.length;
+        } catch {
+          // fallback
+        }
+      }
+      return memoryStore.size;
+    },
+    key(index: number): string | null {
+      if (useLocalStorage && typeof window !== 'undefined' && window.localStorage) {
+        try {
+          return window.localStorage.key(index);
+        } catch {
+          // fallback
+        }
+      }
+      return Array.from(memoryStore.keys())[index] ?? null;
+    },
+    getItem(key: string): string | null {
+      if (useLocalStorage && typeof window !== 'undefined' && window.localStorage) {
+        try {
+          const val = window.localStorage.getItem(key);
+          if (val !== null) return val;
+        } catch {
+          useLocalStorage = false;
+        }
+      }
+      return memoryStore.get(key) ?? null;
+    },
+    setItem(key: string, value: string): void {
+      if (useLocalStorage && typeof window !== 'undefined' && window.localStorage) {
+        try {
+          window.localStorage.setItem(key, value);
+          return;
+        } catch (err) {
+          console.warn(
+            '[SafMove] localStorage setItem failed (QuotaExceededError or disabled) — falling back to in-memory store:',
+            err
+          );
+          useLocalStorage = false;
+        }
+      }
+      memoryStore.set(key, value);
+    },
+    removeItem(key: string): void {
+      if (useLocalStorage && typeof window !== 'undefined' && window.localStorage) {
+        try {
+          window.localStorage.removeItem(key);
+        } catch {
+          useLocalStorage = false;
+        }
+      }
+      memoryStore.delete(key);
+    },
+    clear(): void {
+      if (useLocalStorage && typeof window !== 'undefined' && window.localStorage) {
+        try {
+          window.localStorage.clear();
+        } catch {
+          useLocalStorage = false;
+        }
+      }
+      memoryStore.clear();
+    },
+  };
+}
+
+export const safeStorage: Storage = createSafeStorage();
+
 // If environment variables are supplied, initialize official Supabase client
 export const supabase: SupabaseClient | null = isSupabaseConfigured
-  ? createClient(supabaseUrl, supabaseAnonKey)
+  ? createClient(supabaseUrl, supabaseAnonKey, {
+      auth: {
+        storage: safeStorage,
+        autoRefreshToken: true,
+        persistSession: true,
+        detectSessionInUrl: true,
+      },
+    })
   : null;
+
 
 // Local persistent storage keys for preview & offline-first capability
 const STORAGE_DRIVERS = 'safmove_drivers_v1';
@@ -25,7 +134,7 @@ export const STORAGE_CANCELLED_ALERT = 'safmove_last_cancelled_trip';
 
 export function getLocalPassengerProfile(): UserProfile | null {
   try {
-    const raw = localStorage.getItem(STORAGE_PASSENGER_PROFILE);
+    const raw = safeStorage.getItem(STORAGE_PASSENGER_PROFILE);
     if (!raw) {
       return null;
     }
@@ -37,7 +146,7 @@ export function getLocalPassengerProfile(): UserProfile | null {
 
 export function saveLocalPassengerProfile(profile: UserProfile): void {
   try {
-    localStorage.setItem(STORAGE_PASSENGER_PROFILE, JSON.stringify(profile));
+    safeStorage.setItem(STORAGE_PASSENGER_PROFILE, JSON.stringify(profile));
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('safmove:passenger_profile_sync', { detail: profile }));
     }
@@ -48,7 +157,7 @@ export function saveLocalPassengerProfile(profile: UserProfile): void {
 
 export function clearLocalPassengerProfile(): void {
   try {
-    localStorage.removeItem(STORAGE_PASSENGER_PROFILE);
+    safeStorage.removeItem(STORAGE_PASSENGER_PROFILE);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('safmove:passenger_profile_sync', { detail: null }));
     }
@@ -60,7 +169,7 @@ export function clearLocalPassengerProfile(): void {
 // Admin master passcode management
 export function getAdminPasscode(): string {
   try {
-    return localStorage.getItem(STORAGE_ADMIN_PASSCODE) || 'safmove2026';
+    return safeStorage.getItem(STORAGE_ADMIN_PASSCODE) || 'safmove2026';
   } catch {
     return 'safmove2026';
   }
@@ -68,7 +177,7 @@ export function getAdminPasscode(): string {
 
 export function saveAdminPasscode(newPasscode: string): void {
   try {
-    localStorage.setItem(STORAGE_ADMIN_PASSCODE, newPasscode);
+    safeStorage.setItem(STORAGE_ADMIN_PASSCODE, newPasscode);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('safmove:admin_passcode_sync', { detail: newPasscode }));
     }
@@ -85,7 +194,7 @@ const LEGACY_STORAGE_SOS = 'uniquetrain_sos_v1';
 // Session helpers for driver authentication persistence
 export function getStoredDriverSession(): string | null {
   try {
-    return localStorage.getItem(STORAGE_DRIVER_SESSION);
+    return safeStorage.getItem(STORAGE_DRIVER_SESSION);
   } catch {
     return null;
   }
@@ -93,7 +202,7 @@ export function getStoredDriverSession(): string | null {
 
 export function saveDriverSession(driverId: string): void {
   try {
-    localStorage.setItem(STORAGE_DRIVER_SESSION, driverId);
+    safeStorage.setItem(STORAGE_DRIVER_SESSION, driverId);
   } catch (err) {
     console.error('Failed to set driver session', err);
   }
@@ -101,7 +210,7 @@ export function saveDriverSession(driverId: string): void {
 
 export function clearDriverSession(): void {
   try {
-    localStorage.removeItem(STORAGE_DRIVER_SESSION);
+    safeStorage.removeItem(STORAGE_DRIVER_SESSION);
   } catch (err) {
     console.error('Failed to clear driver session', err);
   }
@@ -110,9 +219,9 @@ export function clearDriverSession(): void {
 // Helpers to load / persist local state
 export function getLocalDrivers(): DriverProfile[] {
   try {
-    const raw = localStorage.getItem(STORAGE_DRIVERS) || localStorage.getItem(LEGACY_STORAGE_DRIVERS);
+    const raw = safeStorage.getItem(STORAGE_DRIVERS) || safeStorage.getItem(LEGACY_STORAGE_DRIVERS);
     if (!raw) {
-      localStorage.setItem(STORAGE_DRIVERS, JSON.stringify([]));
+      safeStorage.setItem(STORAGE_DRIVERS, JSON.stringify([]));
       return [];
     }
     return JSON.parse(raw);
@@ -123,7 +232,7 @@ export function getLocalDrivers(): DriverProfile[] {
 
 export function saveLocalDrivers(drivers: DriverProfile[]): void {
   try {
-    localStorage.setItem(STORAGE_DRIVERS, JSON.stringify(drivers));
+    safeStorage.setItem(STORAGE_DRIVERS, JSON.stringify(drivers));
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('safmove:drivers_sync', { detail: drivers }));
     }
@@ -134,9 +243,9 @@ export function saveLocalDrivers(drivers: DriverProfile[]): void {
 
 export function getLocalTrips(): TripOrder[] {
   try {
-    const raw = localStorage.getItem(STORAGE_TRIPS) || localStorage.getItem(LEGACY_STORAGE_TRIPS);
+    const raw = safeStorage.getItem(STORAGE_TRIPS) || safeStorage.getItem(LEGACY_STORAGE_TRIPS);
     if (!raw) {
-      localStorage.setItem(STORAGE_TRIPS, JSON.stringify([]));
+      safeStorage.setItem(STORAGE_TRIPS, JSON.stringify([]));
       return [];
     }
     return JSON.parse(raw);
@@ -147,7 +256,7 @@ export function getLocalTrips(): TripOrder[] {
 
 export function saveLocalTrips(trips: TripOrder[]): void {
   try {
-    localStorage.setItem(STORAGE_TRIPS, JSON.stringify(trips));
+    safeStorage.setItem(STORAGE_TRIPS, JSON.stringify(trips));
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('safmove:trips_sync', { detail: trips }));
     }
@@ -158,7 +267,7 @@ export function saveLocalTrips(trips: TripOrder[]): void {
 
 export function getLocalRides(): RideRequest[] {
   try {
-    const raw = localStorage.getItem(STORAGE_RIDES);
+    const raw = safeStorage.getItem(STORAGE_RIDES);
     if (!raw) return [];
     return JSON.parse(raw);
   } catch {
@@ -168,7 +277,7 @@ export function getLocalRides(): RideRequest[] {
 
 export function saveLocalRides(rides: RideRequest[]): void {
   try {
-    localStorage.setItem(STORAGE_RIDES, JSON.stringify(rides));
+    safeStorage.setItem(STORAGE_RIDES, JSON.stringify(rides));
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('safmove:rides_sync', { detail: rides }));
     }
@@ -179,7 +288,7 @@ export function saveLocalRides(rides: RideRequest[]): void {
 
 export function getLocalSOSAlerts(): SOSAlert[] {
   try {
-    const raw = localStorage.getItem(STORAGE_SOS) || localStorage.getItem(LEGACY_STORAGE_SOS);
+    const raw = safeStorage.getItem(STORAGE_SOS) || safeStorage.getItem(LEGACY_STORAGE_SOS);
     if (!raw) return [];
     return JSON.parse(raw);
   } catch {
@@ -189,7 +298,7 @@ export function getLocalSOSAlerts(): SOSAlert[] {
 
 export function saveLocalSOSAlerts(alerts: SOSAlert[]): void {
   try {
-    localStorage.setItem(STORAGE_SOS, JSON.stringify(alerts));
+    safeStorage.setItem(STORAGE_SOS, JSON.stringify(alerts));
   } catch (err) {
     console.error('Failed to save SOS alerts', err);
   }
@@ -222,9 +331,30 @@ export const SafMoveAPI = {
 
     if (isSupabaseConfigured && supabase) {
       try {
-        await supabase.from('drivers').insert([newDriver]);
+        // Get the currently authenticated user's id for the FK
+        const { data: { user } } = await supabase.auth.getUser();
+        const payload = {
+          ...newDriver,
+          user_id: user?.id ?? undefined,
+          ghana_card: newDriver.ghanaCardNumber,
+          license_number: newDriver.driverLicenseNumber,
+          vehicle_type: 'okada',
+          license_plate: newDriver.motorcyclePlate,
+          make_model: newDriver.motorcycleModel,
+          vehicle_color: 'Black & Yellow',
+          base_hub: newDriver.currentZone || 'Night Market',
+          helmet_compliant: newDriver.helmetVerified ?? true,
+          status: 'pending',
+          full_name: newDriver.fullName,
+        };
+        const { error } = await supabase.from('drivers').insert([payload]);
+        if (error) {
+          console.error('❌ Supabase Driver Insert Error in SafMoveAPI:', error);
+        } else {
+          console.log('✅ Driver registered in Supabase via SafMoveAPI:', newDriver.id);
+        }
       } catch (e) {
-        console.warn('Supabase insert failed, saving locally:', e);
+        console.error('❌ Supabase insert exception in SafMoveAPI:', e);
       }
     }
 
@@ -237,9 +367,11 @@ export const SafMoveAPI = {
   async updateDriverStatus(driverId: string, status: DriverStatus, rejectionReason?: string): Promise<boolean> {
     if (isSupabaseConfigured && supabase) {
       try {
+        const updatePayload: Record<string, unknown> = { status };
+        if (rejectionReason !== undefined) updatePayload['rejectionReason'] = rejectionReason;
         await supabase
           .from('drivers')
-          .update({ status, rejectionReason })
+          .update(updatePayload)
           .eq('id', driverId);
       } catch (e) {
         console.warn('Supabase update failed:', e);
@@ -257,6 +389,7 @@ export const SafMoveAPI = {
   async toggleDriverOnline(driverId: string, isOnline: boolean): Promise<boolean> {
     if (isSupabaseConfigured && supabase) {
       try {
+        // DB column is camelCase "isOnline"
         await supabase.from('drivers').update({ isOnline }).eq('id', driverId);
       } catch (e) {
         console.warn('Supabase online status update error:', e);
@@ -270,7 +403,7 @@ export const SafMoveAPI = {
 
   async updateDriverProfile(
     driverId: string,
-    updates: Partial<Pick<DriverProfile, 'fullName' | 'username' | 'phone' | 'avatarUrl'>>
+    updates: Partial<DriverProfile>
   ): Promise<DriverProfile | null> {
     if (isSupabaseConfigured && supabase) {
       try {
@@ -379,7 +512,7 @@ export const SafMoveAPI = {
           timestamp: Date.now(),
         };
         try {
-          localStorage.setItem(STORAGE_CANCELLED_ALERT, JSON.stringify(cancelPayload));
+          safeStorage.setItem(STORAGE_CANCELLED_ALERT, JSON.stringify(cancelPayload));
         } catch {
           // ignore
         }
@@ -474,16 +607,21 @@ export const SafMoveAPI = {
   async dispatchRideRequest(
     rideData: Omit<RideRequest, 'id' | 'created_at' | 'updated_at'>
   ): Promise<RideRequest> {
+    // Generate a client-side UUID for local storage (used if Supabase insert fails)
+    const localId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+          const r = (Math.random() * 16) | 0;
+          const v = c === 'x' ? r : (r & 0x3) | 0x8;
+          return v.toString(16);
+        });
+
     const newRide: RideRequest = {
       ...rideData,
-      id: `RIDE-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+      id: localId,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
     };
-
-    // Save locally first for offline resilience
-    const localRides = getLocalRides();
-    saveLocalRides([newRide, ...localRides]);
 
     // Also mirror to legacy trips table for backwards compatibility
     const mirrorTrip: Omit<TripOrder, 'id' | 'createdAt' | 'updatedAt' | 'liveShareToken'> = {
@@ -517,21 +655,38 @@ export const SafMoveAPI = {
     };
     await this.createTrip(mirrorTrip).catch(() => {});
 
-    // Save to Supabase 'rides' table
+    // Save to Supabase 'rides' table — do NOT send id; let DB generate UUID
     if (isSupabaseConfigured && supabase) {
       try {
+        // eslint-disable-next-line @typescript-eslint/no-unused-vars
+        const { id: _omit, created_at: _ca, updated_at: _ua, ...insertPayload } = newRide;
         const { data, error } = await supabase
           .from('rides')
-          .insert([newRide])
+          .insert([insertPayload])
           .select()
           .single();
 
-        if (!error && data) {
-          return data as RideRequest;
+        if (error) {
+          console.error('❌ Supabase ride dispatch insert error:', error);
+          // Fall back to local ride
+          const localRides = getLocalRides();
+          saveLocalRides([newRide, ...localRides]);
+        } else if (data) {
+          // Persist the DB-assigned id locally
+          const dbRide = data as RideRequest;
+          const localRides = getLocalRides();
+          saveLocalRides([dbRide, ...localRides]);
+          return dbRide;
         }
       } catch (err) {
         console.warn('Supabase ride dispatch fallback to local:', err);
+        const localRides = getLocalRides();
+        saveLocalRides([newRide, ...localRides]);
       }
+    } else {
+      // Offline: save locally
+      const localRides = getLocalRides();
+      saveLocalRides([newRide, ...localRides]);
     }
 
     return newRide;
@@ -696,11 +851,11 @@ export const SafMoveAPI = {
   },
 
   resetToDefault(resetPasscode: boolean = false): void {
-    localStorage.setItem(STORAGE_DRIVERS, JSON.stringify([]));
-    localStorage.setItem(STORAGE_TRIPS, JSON.stringify([]));
-    localStorage.setItem(STORAGE_SOS, JSON.stringify([]));
+    safeStorage.setItem(STORAGE_DRIVERS, JSON.stringify([]));
+    safeStorage.setItem(STORAGE_TRIPS, JSON.stringify([]));
+    safeStorage.setItem(STORAGE_SOS, JSON.stringify([]));
     if (resetPasscode) {
-      localStorage.setItem(STORAGE_ADMIN_PASSCODE, 'safmove2026');
+      safeStorage.setItem(STORAGE_ADMIN_PASSCODE, 'safmove2026');
     }
   },
 };
