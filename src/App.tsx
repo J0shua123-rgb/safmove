@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { LandingPage } from './components/landing/LandingPage';
 import { UserPortal } from './components/user/UserPortal';
 import { DriverPortal } from './components/driver/DriverPortal';
-import { AdminPortal } from './components/admin/AdminPortal';
+import { AdminPortal } from './pages/admin/AdminPortal';
 import { OfflineIndicator } from './components/common/OfflineIndicator';
 import { ToastProvider, useToast } from './components/common/ToastNotification';
 import { SplashScreen } from './pages/SplashScreen';
@@ -50,26 +50,26 @@ function AppContent() {
   const navigateTo = useCallback((route: AppRoute) => {
     setCurrentRoute(route);
     switch (route) {
-      case 'splash':            window.location.hash = '#/'; break;
-      case 'landing':           window.location.hash = ''; break;
-      case 'roleSelect':        window.location.hash = '#/role-select'; break;
+      case 'splash': window.location.hash = '#/'; break;
+      case 'landing': window.location.hash = ''; break;
+      case 'roleSelect': window.location.hash = '#/role-select'; break;
       case 'passengerRegister': window.location.hash = '#/passenger-register'; break;
-      case 'passengerMap':      window.location.hash = '#/passenger-map'; break;
-      case 'driverRegister':    window.location.hash = '#/driver-register'; break;
-      case 'driverPending':     window.location.hash = '#/driver-pending'; break;
-      case 'driverRejected':    window.location.hash = '#/driver-rejected'; break;
-      case 'dashboard':         window.location.hash = '#/dashboard'; break;
-      case 'mapTrip':           window.location.hash = '#/map-trip'; break;
-      case 'admin':             window.location.hash = '#/secret-admin-portal'; break;
-      case 'user':              window.location.hash = '#/user'; break;
-      case 'driver':            window.location.hash = '#/driver'; break;
-      default:                  window.location.hash = `#/${route}`;
+      case 'passengerMap': window.location.hash = '#/passenger-map'; break;
+      case 'driverRegister': window.location.hash = '#/driver-register'; break;
+      case 'driverPending': window.location.hash = '#/driver-pending'; break;
+      case 'driverRejected': window.location.hash = '#/driver-rejected'; break;
+      case 'dashboard': window.location.hash = '#/dashboard'; break;
+      case 'mapTrip': window.location.hash = '#/map-trip'; break;
+      case 'admin': window.location.hash = '#/secret-admin-portal'; break;
+      case 'user': window.location.hash = '#/user'; break;
+      case 'driver': window.location.hash = '#/driver'; break;
+      default: window.location.hash = `#/${route}`;
     }
   }, []);
 
   const handleSignOut = async () => {
     if (supabase) {
-      await supabase.auth.signOut().catch(() => {});
+      await supabase.auth.signOut().catch(() => { });
     }
     setUserProfile(null);
     setDriverProfile(null);
@@ -286,7 +286,7 @@ function AppContent() {
       } else if (hash.includes('role-select')) {
         setCurrentRoute('roleSelect');
 
-      // ── Authenticated app routes ────────────────────────────────────────
+        // ── Authenticated app routes ────────────────────────────────────────
       } else if (hash.includes('passenger-map')) {
         setCurrentRoute('passengerMap');
       } else if (hash.includes('dashboard')) {
@@ -300,7 +300,7 @@ function AppContent() {
       } else if (hash.includes('driver')) {
         setCurrentRoute('driver');
 
-      // ── Root / welcome ──────────────────────────────────────────────────
+        // ── Root / welcome ──────────────────────────────────────────────────
       } else if (hash === '#/' || hash === '') {
         setCurrentRoute('splash');
       }
