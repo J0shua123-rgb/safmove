@@ -361,17 +361,25 @@ function DriverVerificationQueue({ onToast }: { onToast: (msg: string, type: 'su
     setProcessing(driver.id);
     try {
       if (isSupabaseConfigured && supabase) {
-        const { error } = await supabase
+        const { data: updatedRow, error } = await supabase
           .from('drivers')
           .update({ status: 'approved' })
-          .eq('id', driver.id);
+          .eq('id', driver.id)
+          .select('id, status')
+          .maybeSingle();
         if (error) throw error;
+        if (!updatedRow) {
+          throw new Error(
+            'Update matched 0 rows in Supabase. Your RLS UPDATE policy on public.drivers may be blocking this admin account.'
+          );
+        }
       } else {
         await SafMoveAPI.updateDriverStatus(driver.id, 'approved');
       }
-      onToast(`✅ ${driver.fullName} approved & added to the Ashaiman fleet`, 'success');
+      // Optimistically remove from pending queue so the UI updates immediately
+      setPendingDrivers((prev) => prev.filter((d) => d.id !== driver.id));
       setSelectedDriver(null);
-      // Realtime will trigger fetchPending automatically; also do a manual pull
+      onToast(`✅ ${driver.fullName} approved & added to the Ashaiman fleet`, 'success');
       await fetchPending(false);
     } catch (err: any) {
       onToast(`Failed to approve driver: ${err?.message ?? 'unknown error'}`, 'error');
@@ -384,19 +392,27 @@ function DriverVerificationQueue({ onToast }: { onToast: (msg: string, type: 'su
     try {
       if (isSupabaseConfigured && supabase) {
         // Direct Supabase mutation — correct column name is rejection_reason
-        const { error } = await supabase
+        const { data: updatedRow, error } = await supabase
           .from('drivers')
           .update({
             status: 'rejected',
             rejection_reason: rejectionReason.trim(),
           })
-          .eq('id', driver.id);
+          .eq('id', driver.id)
+          .select('id, status')
+          .maybeSingle();
         if (error) throw error;
+        if (!updatedRow) {
+          throw new Error(
+            'Update matched 0 rows in Supabase. Your RLS UPDATE policy on public.drivers may be blocking this admin account.'
+          );
+        }
         // Also update local cache so offline view stays consistent
         SafMoveAPI.updateDriverStatus(driver.id, 'rejected', rejectionReason.trim()).catch(() => { });
       } else {
         await SafMoveAPI.updateDriverStatus(driver.id, 'rejected', rejectionReason.trim());
       }
+      setPendingDrivers((prev) => prev.filter((d) => d.id !== driver.id));
       onToast(`❌ ${driver.fullName} rejected — reason saved to database`, 'info');
       setRejectingId(null);
       setRejectionReason('');

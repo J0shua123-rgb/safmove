@@ -63,12 +63,41 @@ export const DriverPendingScreen: React.FC<DriverPendingScreenProps> = ({
       )
       .subscribe();
 
+    // Fallback polling every 5s so approval unlocks immediately even if Realtime drops
+    const poll = window.setInterval(async () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      try {
+        const { data } = await supabase!
+          .from('drivers')
+          .select('*')
+          .or(`id.eq.${driver.id},user_id.eq.${driver.id}`)
+          .order('registeredAt', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        if (!data) return;
+        const nextStatus = (data.status || 'pending').toLowerCase();
+        setCurrentStatus(nextStatus);
+        if (nextStatus === 'approved' || nextStatus === 'verified') {
+          window.clearInterval(poll);
+          setStatusMessage('🎉 Congratulations! Your application has been approved.');
+          onApproved({ ...driver, ...data, status: 'approved' });
+        } else if (nextStatus === 'rejected') {
+          setRejectionReason(
+            data.rejectionReason ?? data.rejection_reason ?? 'Application rejected by admin dispatch.'
+          );
+        }
+      } catch {
+        // ignore transient poll errors
+      }
+    }, 5000);
+
     return () => {
+      window.clearInterval(poll);
       if (supabase) {
         supabase.removeChannel(channel);
       }
     };
-  }, [driver.id, onApproved]);
+  }, [driver, onApproved]);
 
   // ── 2. Manual Check Status Handler ──────────────────────────────────────────
   const handleCheckStatus = async () => {
