@@ -1,22 +1,77 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { MapContainer, TileLayer, Marker, Popup, Polyline } from 'react-leaflet';
-import L from 'leaflet';
-import 'leaflet/dist/leaflet.css';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import { ArrowUpDown, LocateFixed, Share2, ShieldAlert, ShieldCheck, User, X } from 'lucide-react';
 import { UserProfile } from '../types';
 import {
+  SafMoveAPI,
   getLocalPassengerProfile,
   saveLocalPassengerProfile,
   clearLocalPassengerProfile,
   supabase,
   isSupabaseConfigured,
 } from '../lib/supabase';
+import { calculateDistanceKm, calculateFareGHS } from '../lib/accraData';
+import { RoleSelection, RoleOption } from '../components/landing/RoleSelection';
+import { ASHAIMAN_HUBS } from '../data/ashaimanHubs';
+import { LiveMapView, LiveMapViewHandle, MapPoint, RouteMetrics } from '../components/LiveMapView';
+import { LocationSearchInput } from '../components/LocationSearchInput';
+
+export const PENDING_TRIP_DRAFT_KEY = 'pending_trip_draft';
+const ONLINE_DRIVERS_CACHE_KEY = 'safmove_online_drivers_cache_v1';
+const ONLINE_DRIVERS_CACHE_TTL_MS = 45_000; // 45s short-TTL cache for instant reloads
+
+interface CachedDriverPin {
+  id: string;
+  lat: number;
+  lng: number;
+  name: string;
+}
+
+function readOnlineDriversCache(): CachedDriverPin[] {
+  try {
+    const raw = sessionStorage.getItem(ONLINE_DRIVERS_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as { savedAt: number; drivers: CachedDriverPin[] };
+    if (!parsed || !Array.isArray(parsed.drivers)) return [];
+    if (Date.now() - parsed.savedAt > ONLINE_DRIVERS_CACHE_TTL_MS) return [];
+    return parsed.drivers;
+  } catch {
+    return [];
+  }
+}
+
+function writeOnlineDriversCache(drivers: CachedDriverPin[]): void {
+  try {
+    sessionStorage.setItem(
+      ONLINE_DRIVERS_CACHE_KEY,
+      JSON.stringify({ savedAt: Date.now(), drivers })
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export interface PendingTripDraft {
+  pickupZoneIdx: number;
+  pickupName: string;
+  pickupLat: number;
+  pickupLng: number;
+  dropoffName: string;
+  dropoffLat: number;
+  dropoffLng: number;
+  serviceMode: ServiceMode;
+  estimatedFare: number;
+  estimatedDistanceKm: number;
+  estimatedDurationMin: number;
+  paymentMethodType: PaymentMethod['type'];
+  recipientName?: string;
+  recipientPhone?: string;
+  packageNote?: string;
+  savedAt: string;
+}
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 const YELLOW = '#FACC15';
-const DARK   = '#0f172a';
-const ASHAIMAN_CENTER: [number, number] = [5.6983, -0.0305];
-const DARK_TILE_URL  = 'https://{s}.basemaps.cartocdn.com/dark_matter/{z}/{x}/{y}{r}.png';
-const DARK_TILE_ATTR = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>';
+const ASHAIMAN_ZONES = ASHAIMAN_HUBS;
 
 // ─── Ripple CSS injection ─────────────────────────────────────────────────────
 let rippleInjected = false;
@@ -28,8 +83,6 @@ const injectRipple = () => {
     .sm-ripple{position:absolute;border-radius:50%;background:${YELLOW};animation:sm-ripple 2s ease-out infinite;pointer-events:none;}
     .sm-ripple:nth-child(2){animation-delay:0.65s;}
     .sm-ripple:nth-child(3){animation-delay:1.3s;}
-    .leaflet-container{background:#0f172a !important;}
-    .leaflet-control-zoom{display:none !important;}
     @keyframes pms-fade-in{from{opacity:0;transform:scale(0.96);}to{opacity:1;transform:scale(1);}}
     .pms-modal-enter{animation:pms-fade-in 0.22s ease-out forwards;}
     @keyframes pms-slide-up{from{opacity:0;transform:translateY(24px);}to{opacity:1;transform:translateY(0);}}
@@ -40,58 +93,6 @@ const injectRipple = () => {
   document.head.appendChild(el);
   rippleInjected = true;
 };
-
-// ─── Leaflet icon factories ───────────────────────────────────────────────────
-const makePickupIcon  = () => L.divIcon({ className:'', html:'<div style="background:#10b981;width:32px;height:32px;border-radius:50%;border:3px solid white;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:11px;color:white;box-shadow:0 3px 10px rgba(0,0,0,0.5)">A</div>', iconSize:[32,32], iconAnchor:[16,16] });
-const makeDropoffIcon = () => L.divIcon({ className:'', html:`<div style="background:${YELLOW};width:32px;height:32px;border-radius:50%;border:3px solid white;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:11px;color:#111;box-shadow:0 3px 10px rgba(0,0,0,0.5)">B</div>`, iconSize:[32,32], iconAnchor:[16,16] });
-const makeVehicleIcon = () => {
-  injectRipple();
-  return L.divIcon({
-    className:'',
-    html:`<div style="position:relative;width:60px;height:60px;display:flex;align-items:center;justify-content:center;">
-      <div class="sm-ripple" style="width:60px;height:60px;top:0;left:0;"></div>
-      <div class="sm-ripple" style="width:60px;height:60px;top:0;left:0;"></div>
-      <div class="sm-ripple" style="width:60px;height:60px;top:0;left:0;"></div>
-      <div style="position:relative;z-index:10;width:38px;height:38px;border-radius:50%;background:white;display:flex;align-items:center;justify-content:center;box-shadow:0 0 0 3px ${YELLOW},0 4px 16px rgba(0,0,0,0.6);">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="${DARK}">
-          <path d="M7 17h10v1.5a.5.5 0 0 1-.5.5h-9a.5.5 0 0 1-.5-.5V17z"/>
-          <path d="M5 11l2-5h10l2 5H5z"/>
-          <rect x="5" y="11" width="14" height="7" rx="1.5"/>
-          <rect x="6" y="13" width="3.5" height="2.5" rx=".5" fill="white"/>
-          <rect x="14.5" y="13" width="3.5" height="2.5" rx=".5" fill="white"/>
-        </svg>
-      </div>
-    </div>`,
-    iconSize:[60,60], iconAnchor:[30,30],
-  });
-};
-const makeDriverDot = (idx: number) => L.divIcon({
-  className:'',
-  html:`<div style="width:20px;height:20px;border-radius:50%;background:${YELLOW};border:2px solid white;display:flex;align-items:center;justify-content:center;font-size:8px;font-weight:800;color:#111;box-shadow:0 2px 8px rgba(0,0,0,0.4)">${idx+1}</div>`,
-  iconSize:[20,20], iconAnchor:[10,10],
-});
-const makePassengerIcon = () => L.divIcon({
-  className:'',
-  html:'<div style="width:28px;height:28px;border-radius:50%;background:#3b82f6;border:3px solid white;display:flex;align-items:center;justify-content:center;box-shadow:0 3px 12px rgba(0,0,0,0.5)"><svg width="14" height="14" viewBox="0 0 24 24" fill="white"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 3.6-7 8-7s8 3 8 7"/></svg></div>',
-  iconSize:[28,28], iconAnchor:[14,14],
-});
-
-// ─── Zone data ────────────────────────────────────────────────────────────────
-const ASHAIMAN_ZONES = [
-  { label:'Night Market',   emoji:'🌙', lat:5.6983, lng:-0.0305 },
-  { label:'Tulaku Jct',     emoji:'🔀', lat:5.7050, lng:-0.0210 },
-  { label:'Official Town',  emoji:'🏛️', lat:5.6940, lng:-0.0360 },
-  { label:'Lebanon Zone 2', emoji:'📍', lat:5.7010, lng:-0.0420 },
-  { label:'Zenu',           emoji:'🔄', lat:5.6870, lng:-0.0270 },
-] as const;
-
-// Simulated nearby drivers (idle state)
-const NEARBY_DRIVERS = [
-  { lat:5.6995, lng:-0.0288, name:'Kwame A.' },
-  { lat:5.7015, lng:-0.0340, name:'Issah M.' },
-  { lat:5.6960, lng:-0.0265, name:'Yusuf K.' },
-  { lat:5.7035, lng:-0.0195, name:'Abdul R.' },
-];
 
 // Default saved places
 const DEFAULT_SAVED_PLACES = [
@@ -145,6 +146,7 @@ export interface PassengerMapScreenProps {
   userName?:   string;
   avatarUrl?:  string;
   onSignOut?:  () => void;
+  onSelectRole?: (role: RoleOption) => void;
 }
 
 // ── Shared glass styles ───────────────────────────────────────────────────────
@@ -214,32 +216,63 @@ function Toast({ msg, onDone }: { msg: string; onDone: () => void }) {
 // Component
 // ─────────────────────────────────────────────────────────────────────────────
 export const PassengerMapScreen: React.FC<PassengerMapScreenProps> = ({
-  userProfile: propProfile, userName, avatarUrl: propAvatar, onSignOut,
+  userProfile: propProfile, userName, avatarUrl: propAvatar, onSignOut, onSelectRole,
 }) => {
   // ── Profile state (mutable) ────────────────────────────────────────────────
   const [localProfile, setLocalProfile] = useState<UserProfile | null>(
-    () => propProfile || getLocalPassengerProfile()
+    () => propProfile ?? getLocalPassengerProfile()
   );
 
-  const displayName   = localProfile?.fullName  || userName || 'Passenger';
-  const displayUser   = localProfile?.username ? `@${localProfile.username}` : '@safmove_user';
-  const displayAvatar = localProfile?.avatarUrl || propAvatar;
-  const resolvedAvatar = displayAvatar ||
-    `https://ui-avatars.com/api/?name=${encodeURIComponent(displayName)}&background=FACC15&color=111827&bold=true&rounded=true`;
+  // Keep localProfile synced with App-level auth changes (login / sign-out)
+  useEffect(() => {
+    setLocalProfile(propProfile ?? getLocalPassengerProfile());
+  }, [propProfile]);
 
-  // ── Tab navigation ─────────────────────────────────────────────────────────
-  const [activeTab, setActiveTab] = useState<NavTab>('home');
+  const isAuthenticated = Boolean(localProfile?.id);
+
+  const displayName   = isAuthenticated ? (localProfile?.fullName || userName || 'Passenger') : 'Guest Explorer';
+  const displayUser   = isAuthenticated
+    ? (localProfile?.username ? `@${localProfile.username}` : '@safmove_user')
+    : 'Browsing Ashaiman live';
+  const displayAvatar = isAuthenticated ? (localProfile?.avatarUrl || propAvatar) : undefined;
+  const resolvedAvatar = displayAvatar ||
+    `https://ui-avatars.com/api/?name=${encodeURIComponent(isAuthenticated ? displayName : 'Guest')}&background=FACC15&color=111827&bold=true&rounded=true`;
+
+  // ── Tab navigation (default to 'route' so guests land on the live map) ─────
+  const [activeTab, setActiveTab] = useState<NavTab>('route');
+
+  // ── Role selection modal state ─────────────────────────────────────────────
+  const [showRoleModal, setShowRoleModal] = useState(false);
+  const [rolePromptMessage, setRolePromptMessage] = useState<string | undefined>(undefined);
+  const [restoredDraft, setRestoredDraft] = useState<PendingTripDraft | null>(null);
+  const skipNextPickupSyncRef = useRef(false);
+  const pendingClientRequestIdRef = useRef<string | null>(null);
+
+  // ── Real Supabase online drivers state (short-TTL cache, 0 mock data) ──────
+  const [nearbyDrivers, setNearbyDrivers] = useState<CachedDriverPin[]>(() => readOnlineDriversCache());
 
   // ── Ride state (null = idle) ───────────────────────────────────────────────
   const [activeRide, setActiveRide] = useState<RideDetails | null>(null);
 
   // ── Shared UI state ────────────────────────────────────────────────────────
-  const [serviceMode,  setServiceMode]  = useState<ServiceMode>('okada');
-  const [activeZone,   setActiveZone]   = useState<number>(0);
-  const [searchQuery,  setSearchQuery]  = useState('');
-  const [notifCount,   setNotifCount]   = useState(3);
-  const [pickupInput,  setPickupInput]  = useState('');
-  const [dropoffInput, setDropoffInput] = useState('Tulaku Junction');
+  const [serviceMode,       setServiceMode]       = useState<ServiceMode>('okada');
+  const [activeZone,        setActiveZone]        = useState<number>(0);
+  const [selectedQuickDest, setSelectedQuickDest] = useState<number | null>(null);
+  const [searchQuery,       setSearchQuery]       = useState('');
+  const [notifCount,        setNotifCount]        = useState(0);
+  const [pickupInput,       setPickupInput]       = useState<string>('');
+  const [dropoffInput,      setDropoffInput]      = useState<string>('');
+  const [recipientName,     setRecipientName]     = useState('');
+  const [recipientPhone,    setRecipientPhone]    = useState('');
+  const [packageNote,       setPackageNote]       = useState('');
+  const [sosSending,        setSosSending]        = useState(false);
+
+  // ── Decoupled Mapbox GL refs, exact route points & live route metrics ──────
+  const mapContainerRef = useRef<HTMLDivElement | null>(null);
+  const liveMapRef      = useRef<LiveMapViewHandle | null>(null);
+  const [pickupPoint, setPickupPoint] = useState<MapPoint | null>(null);
+  const [dropoffPoint, setDropoffPoint] = useState<MapPoint | null>(null);
+  const [routeMetrics, setRouteMetrics] = useState<RouteMetrics | null>(null);
 
   // ── Toast ──────────────────────────────────────────────────────────────────
   const [toastMsg, setToastMsg] = useState('');
@@ -292,18 +325,263 @@ export const PassengerMapScreen: React.FC<PassengerMapScreenProps> = ({
   const [newPlaceLabel, setNewPlaceLabel] = useState('');
   const [newPlaceAddress, setNewPlaceAddress] = useState('');
 
-  // Stable map icons
-  const pickupIcon    = useRef(makePickupIcon()).current;
-  const dropoffIcon   = useRef(makeDropoffIcon()).current;
-  const vehicleIcon   = useRef(makeVehicleIcon()).current;
-  const passengerIcon = useRef(makePassengerIcon()).current;
-  const driverDots    = useRef(NEARBY_DRIVERS.map((_, i) => makeDriverDot(i))).current;
+  // Floating GPS re-center handler via LiveMapView (uses navigator.geolocation)
+  const handleRecenterMap = useCallback(() => {
+    liveMapRef.current?.recenter();
+  }, []);
 
-  // Keep pickup input synced with zone
-  useEffect(() => { setPickupInput(ASHAIMAN_ZONES[activeZone].label); }, [activeZone]);
+  const handleRouteComputed = useCallback((metrics: RouteMetrics | null) => {
+    setRouteMetrics(metrics);
+  }, []);
+
+  // Fetch & subscribe to ONLY real, approved, online drivers in Supabase (non-PII coords only)
+  useEffect(() => {
+    if (!isSupabaseConfigured || !supabase) {
+      setNearbyDrivers([]);
+      return;
+    }
+
+    let cancelled = false;
+
+    const toLiveDriver = (row: any): { id: string; lat: number; lng: number; name: string } | null => {
+      if (!row || row.status !== 'approved') return null;
+      const online = row.isOnline === true || row.is_online === true;
+      if (!online) return null;
+      const rawLat = row.currentLat ?? row.current_lat;
+      const rawLng = row.currentLng ?? row.current_lng;
+      if (rawLat === null || rawLat === undefined || rawLng === null || rawLng === undefined) return null;
+      const lat = Number(rawLat);
+      const lng = Number(rawLng);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+      return {
+        id: String(row.id ?? `${lat},${lng}`),
+        lat,
+        lng,
+        name: row.fullName || row.full_name || 'Verified Rider',
+      };
+    };
+
+    const loadOnlineDrivers = async () => {
+      // Avoid console error storms while offline
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      try {
+        // Explicit public projection (no phone, email, Ghana Card, or guarantor PII)
+        const { data, error } = await supabase!
+          .from('drivers')
+          .select('id, fullName, status, isOnline, currentLat, currentLng')
+          .eq('status', 'approved')
+          .eq('isOnline', true)
+          .not('currentLat', 'is', null)
+          .not('currentLng', 'is', null)
+          .limit(50);
+        if (cancelled) return;
+        if (error) {
+          console.warn('[PassengerMapScreen] Failed to fetch online drivers:', error.message);
+          return;
+        }
+        const live = (data ?? [])
+          .map(toLiveDriver)
+          .filter((d): d is CachedDriverPin => d !== null);
+        setNearbyDrivers(live);
+        writeOnlineDriversCache(live);
+      } catch (err: any) {
+        if (!cancelled && (typeof navigator === 'undefined' || navigator.onLine)) {
+          console.warn('[PassengerMapScreen] Network issue loading online drivers:', err?.message || err);
+        }
+      }
+    };
+
+    loadOnlineDrivers();
+
+    const handleReconnect = () => {
+      if (!cancelled) loadOnlineDrivers();
+    };
+    window.addEventListener('online', handleReconnect);
+    window.addEventListener('safmove:retry_connection', handleReconnect);
+
+    const channel = supabase
+      .channel('public_online_drivers_live')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'drivers', filter: 'status=eq.approved' },
+        (payload: any) => {
+          if (cancelled) return;
+          if (payload.eventType === 'DELETE') {
+            const removedId = String(payload.old?.id ?? '');
+            if (removedId) {
+              setNearbyDrivers((prev) => {
+                const next = prev.filter((d) => d.id !== removedId);
+                writeOnlineDriversCache(next);
+                return next;
+              });
+            }
+            return;
+          }
+          const updated = payload.new;
+          const id = String(updated?.id ?? '');
+          if (!id) return;
+          const liveDriver = toLiveDriver(updated);
+          setNearbyDrivers((prev) => {
+            const without = prev.filter((d) => d.id !== id);
+            const next = liveDriver ? [...without, liveDriver] : without;
+            writeOnlineDriversCache(next);
+            return next;
+          });
+        }
+      )
+      .subscribe();
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('online', handleReconnect);
+      window.removeEventListener('safmove:retry_connection', handleReconnect);
+      supabase?.removeChannel(channel);
+    };
+  }, []);
 
   // Inject CSS on mount
   useEffect(() => { injectRipple(); }, []);
+
+  // Reset guest notification badge to 0 on sign-out / guest state
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setNotifCount(0);
+    }
+  }, [isAuthenticated]);
+
+  // Swap Pickup (A) and Dropoff (B) routes (text + exact coordinates) cleanly
+  const handleSwapRoute = useCallback(() => {
+    const prevPickup = pickupInput;
+    const prevDropoff = dropoffInput;
+    const prevPickupPoint = pickupPoint;
+    const prevDropoffPoint = dropoffPoint;
+    const matchedZoneIdx = ASHAIMAN_ZONES.findIndex(
+      (z) => z.label.toLowerCase() === prevDropoff.trim().toLowerCase()
+    );
+    if (matchedZoneIdx >= 0) {
+      if (matchedZoneIdx !== activeZone) {
+        skipNextPickupSyncRef.current = true;
+        setActiveZone(matchedZoneIdx);
+      }
+    }
+    setPickupInput(prevDropoff);
+    setDropoffInput(prevPickup);
+    setPickupPoint(prevDropoffPoint);
+    setDropoffPoint(prevPickupPoint);
+  }, [pickupInput, dropoffInput, pickupPoint, dropoffPoint, activeZone]);
+
+  // Derived pickup/destination points & real fare estimate (updated dynamically by Mapbox Directions)
+  const selectedPickupZone = useMemo(() => {
+    if (pickupPoint) return pickupPoint;
+    const q = pickupInput.trim().toLowerCase();
+    if (!q) return ASHAIMAN_ZONES[activeZone];
+    return (
+      ASHAIMAN_ZONES.find(z => z.label.toLowerCase().includes(q.split(' ')[0])) ||
+      ASHAIMAN_ZONES[activeZone]
+    );
+  }, [pickupPoint, pickupInput, activeZone]);
+
+  const resolvedDestZone = useMemo(() => {
+    if (dropoffPoint) return dropoffPoint;
+    const q = dropoffInput.trim().toLowerCase();
+    if (!q) return ASHAIMAN_ZONES[(activeZone + 1) % ASHAIMAN_ZONES.length];
+    return (
+      ASHAIMAN_ZONES.find(z => z.label.toLowerCase().includes(q.split(' ')[0])) ||
+      ASHAIMAN_ZONES[(activeZone + 1) % ASHAIMAN_ZONES.length]
+    );
+  }, [dropoffPoint, dropoffInput, activeZone]);
+
+  const fallbackDistanceKm = calculateDistanceKm(
+    selectedPickupZone.lat,
+    selectedPickupZone.lng,
+    resolvedDestZone.lat,
+    resolvedDestZone.lng
+  );
+  const estDistanceKm = routeMetrics?.distanceKm ?? fallbackDistanceKm;
+  const fareInfo = calculateFareGHS(
+    estDistanceKm,
+    serviceMode === 'parcel' ? 'parcel' : 'passenger'
+  );
+  const estDriverEtaMin =
+    routeMetrics?.durationMin ??
+    Math.max(2, Math.min(8, Math.round(fareInfo.estMinutes * 0.45)));
+
+  // Open RoleSelection modal (optionally with contextual booking prompt)
+  const openRoleSelection = useCallback((prompt?: string) => {
+    setRolePromptMessage(prompt);
+    setShowRoleModal(true);
+  }, []);
+
+  const handleRoleChosen = useCallback((role: RoleOption) => {
+    setShowRoleModal(false);
+    setRolePromptMessage(undefined);
+    if (onSelectRole) {
+      onSelectRole(role);
+    } else {
+      window.location.hash = role === 'passenger' ? '#/passenger-register' : '#/driver-register';
+    }
+  }, [onSelectRole]);
+
+  // Restore saved pending_trip_draft after successful Passenger login/registration
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    try {
+      const raw = sessionStorage.getItem(PENDING_TRIP_DRAFT_KEY);
+      if (!raw) return;
+      const draft = JSON.parse(raw) as PendingTripDraft;
+      if (
+        typeof draft.pickupZoneIdx === 'number' &&
+        draft.pickupZoneIdx >= 0 &&
+        draft.pickupZoneIdx < ASHAIMAN_ZONES.length &&
+        typeof draft.dropoffName === 'string'
+      ) {
+        if (draft.pickupName && draft.pickupName !== ASHAIMAN_ZONES[draft.pickupZoneIdx].label) {
+          skipNextPickupSyncRef.current = true;
+        }
+        setActiveZone(draft.pickupZoneIdx);
+        setPickupInput(draft.pickupName || ASHAIMAN_ZONES[draft.pickupZoneIdx].label);
+        setDropoffInput(draft.dropoffName);
+        if (Number.isFinite(draft.pickupLat) && Number.isFinite(draft.pickupLng)) {
+          setPickupPoint({
+            lat: draft.pickupLat,
+            lng: draft.pickupLng,
+            label: draft.pickupName || ASHAIMAN_ZONES[draft.pickupZoneIdx].label,
+          });
+        }
+        if (Number.isFinite(draft.dropoffLat) && Number.isFinite(draft.dropoffLng)) {
+          setDropoffPoint({
+            lat: draft.dropoffLat,
+            lng: draft.dropoffLng,
+            label: draft.dropoffName,
+          });
+        }
+        if (draft.serviceMode === 'okada' || draft.serviceMode === 'parcel') {
+          setServiceMode(draft.serviceMode);
+        }
+        if (typeof draft.recipientName === 'string') setRecipientName(draft.recipientName);
+        if (typeof draft.recipientPhone === 'string') setRecipientPhone(draft.recipientPhone);
+        if (typeof draft.packageNote === 'string') setPackageNote(draft.packageNote);
+        if (draft.paymentMethodType) {
+          const labels: Record<PaymentMethod['type'], string> = {
+            mtn_momo: 'MTN MoMo',
+            vodafone_cash: 'Vodafone Cash',
+            cash: 'Cash',
+          };
+          setPaymentMethod(pm => ({
+            ...pm,
+            type: draft.paymentMethodType,
+            label: labels[draft.paymentMethodType] || pm.label,
+          }));
+        }
+        setRestoredDraft(draft);
+        setActiveTab('route');
+        sessionStorage.removeItem(PENDING_TRIP_DRAFT_KEY);
+        showToast('✓ Trip restored! Tap Confirm Booking to dispatch.');
+      }
+    } catch {
+      sessionStorage.removeItem(PENDING_TRIP_DRAFT_KEY);
+    }
+  }, [isAuthenticated, showToast]);
 
   // ─────────────────────────────────────────────────────────────────────────
   // Open Edit Profile – pre-fill form
@@ -371,10 +649,10 @@ export const PassengerMapScreen: React.FC<PassengerMapScreenProps> = ({
     if (isSupabaseConfigured && supabase && localProfile?.id) {
       try {
         await supabase.from('profiles').update({
-          full_name:  updated.fullName,
-          username:   updated.username,
-          phone:      updated.phone,
-          avatar_url: finalAvatarUrl,
+          full_name:    updated.fullName,
+          username:     updated.username,
+          phone_number: updated.phone,
+          avatar_url:   finalAvatarUrl,
         }).eq('id', localProfile.id);
 
         await supabase.auth.updateUser({
@@ -515,25 +793,62 @@ export const PassengerMapScreen: React.FC<PassengerMapScreenProps> = ({
   }, [activeRide?.id, showToast]);
 
   // ─────────────────────────────────────────────────────────────────────────
-  // Book / cancel ride — Real Supabase Trips Table Integration
+  // Book / cancel ride — Guest intercept + Real Supabase Trips Table Integration
   // ─────────────────────────────────────────────────────────────────────────
   const handleBookRide = async () => {
-    const zone = ASHAIMAN_ZONES[activeZone];
-    const dest = ASHAIMAN_ZONES.find(z =>
-      z.label.toLowerCase().includes(dropoffInput.toLowerCase().split(' ')[0])
-    ) || ASHAIMAN_ZONES[1];
+    const zone = selectedPickupZone;
+    const dest = resolvedDestZone;
+    const calculatedFare = restoredDraft?.estimatedFare ?? fareInfo.fare;
+    const estDistance = restoredDraft?.estimatedDistanceKm ?? estDistanceKm;
+    const estEta = restoredDraft?.estimatedDurationMin ?? fareInfo.estMinutes;
+
+    // Lazy Registration intercept: unauthenticated guests save draft & choose role
+    if (!isAuthenticated) {
+      const draft: PendingTripDraft = {
+        pickupZoneIdx: activeZone,
+        pickupName: pickupInput.trim() || zone.label || ASHAIMAN_ZONES[activeZone].label,
+        pickupLat: zone.lat,
+        pickupLng: zone.lng,
+        dropoffName: dropoffInput.trim() || dest.label || ASHAIMAN_ZONES[(activeZone + 1) % ASHAIMAN_ZONES.length].label,
+        dropoffLat: dest.lat,
+        dropoffLng: dest.lng,
+        serviceMode,
+        estimatedFare: calculatedFare,
+        estimatedDistanceKm: estDistance,
+        estimatedDurationMin: estEta,
+        paymentMethodType: paymentMethod.type,
+        recipientName: serviceMode === 'parcel' ? recipientName.trim() || undefined : undefined,
+        recipientPhone: serviceMode === 'parcel' ? recipientPhone.trim() || undefined : undefined,
+        packageNote: serviceMode === 'parcel' ? packageNote.trim() || undefined : undefined,
+        savedAt: new Date().toISOString(),
+      };
+      try {
+        sessionStorage.setItem(PENDING_TRIP_DRAFT_KEY, JSON.stringify(draft));
+      } catch (err) {
+        console.warn('Could not save pending_trip_draft to sessionStorage:', err);
+      }
+      openRoleSelection(
+        `Sign in or register to confirm your ${serviceMode === 'parcel' ? 'parcel delivery' : 'Okada ride'} (${draft.pickupName} → ${draft.dropoffName}).`
+      );
+      return;
+    }
+
+    // Authenticated booking — clear any restored draft banner/storage
+    setRestoredDraft(null);
+    try {
+      sessionStorage.removeItem(PENDING_TRIP_DRAFT_KEY);
+    } catch {
+      // ignore
+    }
 
     const pin = Math.floor(1000 + Math.random() * 9000).toString();
-    const calculatedFare = +(10 + Math.random() * 12).toFixed(2);
-    const estDistance = +(1.5 + Math.random() * 3).toFixed(1);
-    const estEta = Math.floor(4 + Math.random() * 6);
 
     // Initial local active ride state
     setActiveRide({
-      pickupName: zone.label,
+      pickupName: pickupInput.trim() || zone.label || ASHAIMAN_ZONES[activeZone].label,
       pickupLat: zone.lat,
       pickupLng: zone.lng,
-      dropoffName: dest.label,
+      dropoffName: dropoffInput.trim() || dest.label || ASHAIMAN_ZONES[(activeZone + 1) % ASHAIMAN_ZONES.length].label,
       dropoffLat: dest.lat,
       dropoffLng: dest.lng,
       driverName: 'Searching for nearby rider...',
@@ -550,47 +865,80 @@ export const PassengerMapScreen: React.FC<PassengerMapScreenProps> = ({
     // Switch to route tab immediately
     setActiveTab('route');
 
-    // Real Supabase Insert
+    // Real Supabase Insert with idempotent client_request_id
     if (supabase) {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        showToast('⚠️ You appear offline — reconnect and tap Order Ride again.');
+        return;
+      }
+      if (!pendingClientRequestIdRef.current) {
+        pendingClientRequestIdRef.current =
+          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : `00000000-0000-4000-8000-${Date.now().toString(16).padStart(12, '0').slice(-12)}`;
+      }
+      const clientRequestId = pendingClientRequestIdRef.current;
+
       try {
-        const passengerId = localProfile?.id || 'guest_pax';
+        const passengerId = localProfile!.id;
         const passengerName = displayName;
         const passengerPhone = localProfile?.phone || '+233 24 123 4567';
 
+        const insertPayload: Record<string, unknown> = {
+          userId: passengerId,
+          user_id: passengerId,
+          userName: passengerName,
+          userPhone: passengerPhone,
+          client_request_id: clientRequestId,
+          serviceType: serviceMode === 'parcel' ? 'parcel' : 'passenger',
+          pickupLocation: {
+            address: pickupInput.trim() || zone.label,
+            lat: zone.lat,
+            lng: zone.lng,
+          },
+          dropoffLocation: {
+            address: dropoffInput.trim() || dest.label,
+            lat: dest.lat,
+            lng: dest.lng,
+          },
+          distanceKm: estDistance,
+          estDurationMinutes: estEta,
+          fareGHS: calculatedFare,
+          fare_amount: calculatedFare,
+          ...(serviceMode === 'parcel' && recipientName.trim() ? { recipientName: recipientName.trim() } : {}),
+          ...(serviceMode === 'parcel' && recipientPhone.trim() ? { recipientPhone: recipientPhone.trim() } : {}),
+          ...(serviceMode === 'parcel' && packageNote.trim() ? { packageDescription: packageNote.trim() } : {}),
+          paymentMethod: paymentMethod.type === 'cash' ? 'cash' : 'momo',
+          paymentStatus: 'pending',
+          status: 'requested',
+          liveShareToken: pin,
+        };
+
         const { data, error } = await supabase
           .from('trips')
-          .insert({
-            userId: passengerId,
-            user_id: passengerId,
-            userName: passengerName,
-            userPhone: passengerPhone,
-            serviceType: serviceMode === 'parcel' ? 'delivery' : 'passenger',
-            pickupLocation: {
-              address: zone.label,
-              lat: zone.lat,
-              lng: zone.lng,
-            },
-            dropoffLocation: {
-              address: dest.label,
-              lat: dest.lat,
-              lng: dest.lng,
-            },
-            distanceKm: estDistance,
-            estDurationMinutes: estEta,
-            fareGHS: calculatedFare,
-            fare_amount: calculatedFare,
-            paymentMethod: paymentMethod.type === 'cash' ? 'cash' : 'momo',
-            paymentStatus: 'pending',
-            status: 'requested',
-            liveShareToken: pin,
-          })
+          .insert(insertPayload)
           .select()
           .single();
 
         if (error) {
+          // Graceful duplicate protection if user retried after a flaky network drop
+          if (error.code === '23505') {
+            const { data: existing } = await supabase
+              .from('trips')
+              .select('id')
+              .eq('client_request_id', clientRequestId)
+              .maybeSingle();
+            if (existing?.id) {
+              setActiveRide((prev) => (prev ? { ...prev, id: existing.id } : null));
+              pendingClientRequestIdRef.current = null;
+              showToast('📡 Trip already dispatched to verified online riders!');
+              return;
+            }
+          }
           console.error('❌ Failed to insert live trip into Supabase:', error);
           showToast('⚠️ Dispatch saved locally; cloud sync failed.');
         } else if (data) {
+          pendingClientRequestIdRef.current = null;
           console.log('✅ Real trip requested in Supabase, ID:', data.id);
           setActiveRide((prev) => (prev ? { ...prev, id: data.id } : null));
           showToast('📡 Dispatch broadcasted to verified online riders!');
@@ -621,13 +969,47 @@ export const PassengerMapScreen: React.FC<PassengerMapScreenProps> = ({
     showToast('Ride cancelled.');
   };
 
-  // Quick-destination pill handler: set zone + prefill dropoff + open route tab
+  // Real SOS trigger -> writes to public.sos_alerts (shows live in AdminPortal SOS tab)
+  const handleTriggerSOS = async () => {
+    if (!activeRide || sosSending) return;
+    setSosSending(true);
+    try {
+      await SafMoveAPI.triggerSOS({
+        tripId: activeRide.id || `trip-live-${Date.now()}`,
+        triggeredBy: 'user',
+        personName: displayName,
+        personPhone: localProfile?.phone || 'Not provided',
+        currentLocationName: `${activeRide.pickupName} → ${activeRide.dropoffName}`,
+        lat: activeRide.pickupLat,
+        lng: activeRide.pickupLng,
+      });
+      showToast('🚨 SOS alert sent to Ashaiman Dispatch!');
+    } catch {
+      showToast('Could not send SOS online — call 191 / 112 immediately.');
+    } finally {
+      setSosSending(false);
+    }
+  };
+
+  const handleShareWhatsApp = () => {
+    if (!activeRide) return;
+    const msg = encodeURIComponent(
+      `SafMove Live Trip (Ashaiman)\n` +
+      `Rider: ${activeRide.driverName}\n` +
+      `Plate: ${activeRide.driverPlate || 'Assigned on arrival'}\n` +
+      `Route: ${activeRide.pickupName} → ${activeRide.dropoffName}\n` +
+      `Ride PIN: ${activeRide.helmetPin}\n` +
+      `Emergency Hotline: 191 / 112`
+    );
+    window.open(`https://wa.me/?text=${msg}`, '_blank', 'noopener,noreferrer');
+  };
+
+  // Quick-destination pill handler: select hub on Home card & prefill dropoff + coords
   const handleZonePill = (idx: number) => {
-    setActiveZone(idx);
-    // Set the selected zone as destination and the current zone as pickup
-    const dest = ASHAIMAN_ZONES[idx];
-    setDropoffInput(dest.label);
-    setActiveTab('route');
+    const hub = ASHAIMAN_ZONES[idx];
+    setSelectedQuickDest(idx);
+    setDropoffInput(hub.label);
+    setDropoffPoint({ lat: hub.lat, lng: hub.lng, label: hub.label });
   };
 
   // ── Nav items ──────────────────────────────────────────────────────────────
@@ -643,14 +1025,17 @@ export const PassengerMapScreen: React.FC<PassengerMapScreenProps> = ({
   // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
   // HOME VIEW
   // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  const HomeView = () => (
-    <div className="flex-1 overflow-y-auto pb-24">
-      <div className="max-w-2xl mx-auto px-4 md:px-6 pt-5 space-y-5">
+  const renderHomeView = () => {
+    const quickDestHub = selectedQuickDest !== null ? ASHAIMAN_ZONES[selectedQuickDest] : null;
 
-        {/* Driver search */}
+    return (
+    <div className="flex-1 overflow-y-auto pb-24">
+      <div className="max-w-xl mx-auto px-4 md:px-6 pt-5 space-y-5">
+
+        {/* Search input */}
         <div className="flex items-center gap-3 rounded-2xl px-4 py-3.5" style={glassBright}>
           <svg viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,0.35)" strokeWidth="2" strokeLinecap="round" className="w-4 h-4 flex-shrink-0"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
-          <input id="pms-driver-search" type="text" placeholder="Search driver by username…" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className="flex-1 bg-transparent text-sm text-white placeholder-white/30 outline-none" />
+          <input id="pms-driver-search" type="text" placeholder="Search destination or driver username…" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className="flex-1 bg-transparent text-sm text-white placeholder-white/30 outline-none" />
           {searchQuery && (
             <button onClick={() => setSearchQuery('')} className="text-white/30 hover:text-white/60" aria-label="Clear">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="w-4 h-4"><path d="M18 6 6 18M6 6l12 12"/></svg>
@@ -669,7 +1054,7 @@ export const PassengerMapScreen: React.FC<PassengerMapScreenProps> = ({
           ))}
         </div>
 
-        {/* Zone quick-pills — clicking switches to Route tab */}
+        {/* Zone quick-pills — updates the "Where to?" card below */}
         <div>
           <p className="text-[11px] font-bold text-white/40 uppercase tracking-widest mb-2.5 px-0.5">Quick Destinations</p>
           <div className="flex flex-wrap gap-2">
@@ -677,7 +1062,7 @@ export const PassengerMapScreen: React.FC<PassengerMapScreenProps> = ({
               <button key={label} id={`pms-zone-${label.toLowerCase().replace(/\s+/g, '-')}`}
                 onClick={() => handleZonePill(i)}
                 className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-[11px] font-bold transition-all duration-200 active:scale-95"
-                style={activeZone === i
+                style={selectedQuickDest === i
                   ? { background: YELLOW, color: '#111827', boxShadow: '0 3px 14px rgba(250,204,21,0.38)' }
                   : { ...glassBright, color: 'rgba(255,255,255,0.65)' }
                 }>
@@ -762,12 +1147,26 @@ export const PassengerMapScreen: React.FC<PassengerMapScreenProps> = ({
           <div className="rounded-3xl overflow-hidden" style={{ ...glassBright, boxShadow: '0 16px 50px rgba(0,0,0,0.45)' }}>
             <div style={{ height: 4, background: `linear-gradient(90deg,${YELLOW},#f5b800)` }} />
             <div className="p-5 space-y-3 text-center">
-              <p className="text-lg font-extrabold text-white">Where to?</p>
-              <p className="text-xs text-white/40 font-medium">Tap a destination above or go to Route tab</p>
-              <button onClick={() => setActiveTab('route')}
+              <p className="text-lg font-extrabold text-white">
+                {quickDestHub ? `Heading to ${quickDestHub.label}` : 'Where to?'}
+              </p>
+              <p className="text-xs text-white/45 font-medium">
+                {quickDestHub
+                  ? `${pickupInput.trim() || ASHAIMAN_ZONES[activeZone].label} → ${quickDestHub.label} • ${serviceMode === 'parcel' ? 'Parcel Express' : 'Okada Ride'}`
+                  : 'Tap a destination above or go to Route tab'}
+              </p>
+              <button
+                id="pms-home-route-cta"
+                onClick={() => {
+                  if (quickDestHub) {
+                    setDropoffInput(quickDestHub.label);
+                  }
+                  setActiveTab('route');
+                }}
                 className="px-6 py-3 rounded-2xl font-black text-sm transition-all active:scale-95 mx-auto"
-                style={{ background: YELLOW, color: '#111827', boxShadow: '0 8px 24px rgba(250,204,21,0.40)' }}>
-                🛵 Request SafMove Ride
+                style={{ background: YELLOW, color: '#111827', boxShadow: '0 8px 24px rgba(250,204,21,0.40)' }}
+              >
+                {quickDestHub ? 'Continue to Route' : '🛵 Request SafMove Ride'}
               </button>
             </div>
           </div>
@@ -784,157 +1183,415 @@ export const PassengerMapScreen: React.FC<PassengerMapScreenProps> = ({
         </div>
       </div>
     </div>
-  );
+    );
+  };
 
   // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  // ROUTE VIEW — Idle vs Active
+  // ROUTE VIEW — Responsive split layout (sidebar on md+, stacked on mobile)
   // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  const RouteView = () => {
-    const zone = ASHAIMAN_ZONES[activeZone];
+  const renderRouteView = () => {
+    const zone = selectedPickupZone;
+    const dest = resolvedDestZone;
+    const pickupText = pickupInput.trim();
+    const dropoffText = dropoffInput.trim();
+    const hasRouteInputs = Boolean(pickupText && dropoffText);
+    const displayDistKm = activeRide ? activeRide.distKm : (routeMetrics?.distanceKm ?? restoredDraft?.estimatedDistanceKm ?? fallbackDistanceKm);
+    const displayEtaMin = activeRide ? activeRide.etaMin : (routeMetrics?.durationMin ?? restoredDraft?.estimatedDurationMin ?? estDriverEtaMin);
 
     return (
-      <div className="flex-1 flex flex-col min-h-0 pb-20">
-        {/* Top controls */}
-        <div className="flex-shrink-0 px-4 md:px-6 pt-4 pb-3 space-y-2.5">
-          {/* Pickup */}
-          <div className="flex items-center gap-3 rounded-2xl px-4 py-3" style={glassBright}>
-            <span className="w-6 h-6 rounded-full flex-shrink-0 flex items-center justify-center text-[10px] font-black text-white" style={{ background: '#10b981' }}>A</span>
-            <input type="text" value={pickupInput} onChange={(e) => setPickupInput(e.target.value)} placeholder="Pickup location…"
-              className="flex-1 bg-transparent text-sm text-white placeholder-white/30 outline-none font-semibold" />
-          </div>
-          {/* Destination */}
-          <div className="flex items-center gap-3 rounded-2xl px-4 py-3" style={glassBright}>
-            <span className="w-6 h-6 rounded-full flex-shrink-0 flex items-center justify-center text-[10px] font-black" style={{ background: YELLOW, color: '#111' }}>B</span>
-            <input type="text" value={dropoffInput} onChange={(e) => setDropoffInput(e.target.value)} placeholder="Destination…"
-              className="flex-1 bg-transparent text-sm text-white placeholder-white/30 outline-none font-semibold" />
-          </div>
+      <div className="flex-1 flex flex-col md:flex-row md:items-stretch gap-4 md:gap-5 min-h-0 px-4 md:px-6 pt-4 pb-[calc(7.5rem+env(safe-area-inset-bottom,0px))] md:pb-6 overflow-y-auto md:overflow-hidden">
+        {/* Left booking sidebar (constrained max-w-md on desktop) */}
+        <aside className="w-full md:w-full md:max-w-md md:flex-shrink-0 flex flex-col gap-3 md:overflow-y-auto md:pr-1">
+          <div className="rounded-3xl p-4 sm:p-5 space-y-3.5" style={{ ...glassBright, boxShadow: '0 16px 50px rgba(0,0,0,0.40)' }}>
+            {/* Top accent line */}
+            <div className="h-1 w-14 rounded-full" style={{ background: `linear-gradient(90deg,${YELLOW},#f5b800)` }} />
 
-          {/* Fare + CTA */}
-          <div className="flex items-center gap-3 pt-1">
-            <div className="flex-1 rounded-2xl px-4 py-3 flex items-center gap-2" style={glassBright}>
-              <svg viewBox="0 0 24 24" fill="none" stroke={YELLOW} strokeWidth="2" strokeLinecap="round" className="w-4 h-4"><path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v2z"/></svg>
-              <div>
-                <p className="text-[9px] text-white/40 font-semibold">Fare estimate</p>
-                <p className="text-sm font-black text-white">{activeRide ? `GH₵ ${activeRide.fare.toFixed(2)}` : 'GH₵ —'}</p>
+            {/* Restored trip draft banner after Passenger login/registration */}
+            {restoredDraft && !activeRide && (
+              <div
+                id="pms-restored-draft-banner"
+                className="flex items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5"
+                style={{
+                  background: 'rgba(250,204,21,0.14)',
+                  border: '1px solid rgba(250,204,21,0.40)',
+                }}
+              >
+                <p className="text-xs font-bold text-white leading-snug">
+                  <span style={{ color: YELLOW }}>Trip restored:</span> {restoredDraft.pickupName} → {restoredDraft.dropoffName}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setRestoredDraft(null)}
+                  className="text-white/50 hover:text-white text-xs font-bold flex-shrink-0 p-1"
+                  aria-label="Dismiss restored draft"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
               </div>
-              <div className="ml-auto text-[9px] text-white/40 font-semibold text-right">
-                <p>{activeRide ? `${activeRide.etaMin} min ETA` : '— min'}</p>
-                <p>{activeRide ? `${activeRide.distKm} km` : '— km'}</p>
+            )}
+
+            {/* Service Mode toggle pill */}
+            <div className="rounded-2xl p-1 flex gap-1" style={{ background: 'rgba(2,6,23,0.45)', border: '1px solid rgba(255,255,255,0.06)' }}>
+              {([
+                { id: 'okada' as const, label: 'Okada Ride', emoji: '🛵' },
+                { id: 'parcel' as const, label: 'Parcel Express', emoji: '📦' },
+              ]).map(({ id, label, emoji }) => {
+                const active = serviceMode === id;
+                return (
+                  <button
+                    key={id}
+                    id={`pms-route-service-${id}`}
+                    type="button"
+                    onClick={() => setServiceMode(id)}
+                    className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-xl font-bold text-xs sm:text-sm transition-all duration-200 active:scale-95"
+                    style={
+                      active
+                        ? { background: YELLOW, color: '#111827', boxShadow: '0 4px 16px rgba(250,204,21,0.35)' }
+                        : { color: 'rgba(255,255,255,0.58)' }
+                    }
+                  >
+                    <span>{emoji}</span>
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Pickup (A) + Swap Route (⇅) + Dropoff (B) with Mapbox autocomplete */}
+            <div className="relative space-y-2.5">
+              <LocationSearchInput
+                id="pms-pickup-input"
+                clearBtnId="pms-pickup-clear-btn"
+                variant="pickup"
+                value={pickupInput}
+                placeholder="Pickup location…"
+                onChange={(val) => {
+                  setPickupInput(val);
+                  if (!val.trim()) setPickupPoint(null);
+                }}
+                onSelect={(loc) => {
+                  const matchedIdx = ASHAIMAN_ZONES.findIndex(
+                    (h) => h.label.toLowerCase() === loc.name.toLowerCase()
+                  );
+                  if (matchedIdx >= 0) {
+                    skipNextPickupSyncRef.current = true;
+                    setActiveZone(matchedIdx);
+                  }
+                  setPickupPoint({ lat: loc.lat, lng: loc.lng, label: loc.name });
+                }}
+                onClear={() => {
+                  setPickupInput('');
+                  setPickupPoint(null);
+                  setRouteMetrics(null);
+                }}
+              />
+
+              {/* Swap Route button positioned between A and B */}
+              <button
+                id="pms-swap-route-btn"
+                type="button"
+                onClick={handleSwapRoute}
+                aria-label="Swap pickup and destination"
+                title="Swap route"
+                className="absolute right-2 top-1/2 -translate-y-1/2 z-30 w-8 h-8 rounded-full flex items-center justify-center transition-all duration-200 active:scale-90 hover:brightness-110 shadow-lg"
+                style={{
+                  background: '#1e293b',
+                  border: `1.5px solid rgba(250,204,21,0.55)`,
+                  color: YELLOW,
+                }}
+              >
+                <ArrowUpDown className="w-3.5 h-3.5" />
+              </button>
+
+              <LocationSearchInput
+                id="pms-dropoff-input"
+                clearBtnId="pms-dropoff-clear-btn"
+                variant="dropoff"
+                value={dropoffInput}
+                placeholder="Destination…"
+                onChange={(val) => {
+                  setDropoffInput(val);
+                  if (!val.trim()) setDropoffPoint(null);
+                }}
+                onSelect={(loc) => {
+                  setDropoffPoint({ lat: loc.lat, lng: loc.lng, label: loc.name });
+                }}
+                onClear={() => {
+                  setDropoffInput('');
+                  setDropoffPoint(null);
+                  setRouteMetrics(null);
+                }}
+              />
+            </div>
+
+            {/* Compact optional Parcel Express details */}
+            {serviceMode === 'parcel' && (
+              <div
+                id="pms-parcel-fields"
+                className="rounded-2xl p-3 space-y-2.5"
+                style={{ background: 'rgba(250,204,21,0.06)', border: '1px solid rgba(250,204,21,0.20)' }}
+              >
+                <p className="text-[10px] font-bold uppercase tracking-widest" style={{ color: YELLOW }}>
+                  Parcel Details <span className="text-white/35 normal-case tracking-normal font-medium">(optional)</span>
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    id="pms-recipient-name"
+                    type="text"
+                    value={recipientName}
+                    onChange={(e) => setRecipientName(e.target.value)}
+                    placeholder="Recipient name"
+                    className="w-full min-w-0 rounded-xl px-3 py-2 text-xs text-white placeholder-white/35 font-semibold outline-none"
+                    style={{ background: 'rgba(2,6,23,0.45)', border: '1px solid rgba(255,255,255,0.10)' }}
+                  />
+                  <input
+                    id="pms-recipient-phone"
+                    type="tel"
+                    value={recipientPhone}
+                    onChange={(e) => setRecipientPhone(e.target.value)}
+                    placeholder="Recipient phone"
+                    className="w-full min-w-0 rounded-xl px-3 py-2 text-xs text-white placeholder-white/35 font-semibold outline-none"
+                    style={{ background: 'rgba(2,6,23,0.45)', border: '1px solid rgba(255,255,255,0.10)' }}
+                  />
+                </div>
+                <input
+                  id="pms-package-note"
+                  type="text"
+                  value={packageNote}
+                  onChange={(e) => setPackageNote(e.target.value)}
+                  placeholder="Package note (e.g. Fragile, call on arrival)"
+                  className="w-full min-w-0 rounded-xl px-3 py-2 text-xs text-white placeholder-white/35 font-semibold outline-none"
+                  style={{ background: 'rgba(2,6,23,0.45)', border: '1px solid rgba(255,255,255,0.10)' }}
+                />
+              </div>
+            )}
+
+            {/* Ashaiman Hubs quick-pills */}
+            <div>
+              <p className="text-[10px] font-bold uppercase tracking-widest text-white/35 mb-1.5">Ashaiman Hubs</p>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {ASHAIMAN_ZONES.map((hub) => {
+                  const isSelectedDest = dropoffInput.trim().toLowerCase() === hub.label.toLowerCase();
+                  return (
+                    <button
+                      key={hub.label}
+                      type="button"
+                      onClick={() => {
+                        setDropoffInput(hub.label);
+                        setDropoffPoint({ lat: hub.lat, lng: hub.lng, label: hub.label });
+                      }}
+                      className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold flex-shrink-0 transition-all active:scale-95"
+                      style={
+                        isSelectedDest
+                          ? { background: YELLOW, color: '#111827' }
+                          : { background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.08)', color: 'rgba(255,255,255,0.72)' }
+                      }
+                    >
+                      <span>{hub.emoji}</span>
+                      <span>{hub.label}</span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
-            {activeRide ? (
-              <button onClick={handleCancelRide}
-                className="px-5 py-3.5 rounded-2xl font-black text-sm transition-all active:scale-95 whitespace-nowrap"
-                style={{ background: 'rgba(239,68,68,0.15)', color: '#f87171', border: '1px solid rgba(239,68,68,0.30)' }}>
-                Cancel Ride
-              </button>
-            ) : (
-              <button id="pms-route-book-btn" onClick={handleBookRide}
-                className="px-5 py-3.5 rounded-2xl font-black text-sm transition-all active:scale-95 whitespace-nowrap"
-                style={{ background: YELLOW, color: '#111827', boxShadow: '0 8px 24px rgba(250,204,21,0.40)' }}>
-                Book Ride
-              </button>
-            )}
-          </div>
 
-          {/* Status badges */}
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="text-[11px] font-black px-3 py-1.5 rounded-full" style={{ background: 'rgba(250,204,21,0.12)', border: '1px solid rgba(250,204,21,0.28)', color: YELLOW }}>
-              {serviceMode === 'okada' ? '🛵 Okada Ride' : '📦 Parcel Express'}
-            </span>
-            {activeRide ? (
-              <span className="text-[11px] font-black px-3 py-1.5 rounded-full" style={{ background: 'rgba(16,185,129,0.12)', border: '1px solid rgba(16,185,129,0.28)', color: '#10b981' }}>
-                ● {activeRide.status === 'searching' ? 'Searching…' : activeRide.status === 'accepted' ? 'Driver accepted' : 'Driver on way'}
-              </span>
-            ) : (
-              <span className="text-[11px] font-bold px-3 py-1.5 rounded-full" style={{ background: 'rgba(255,255,255,0.06)', color: 'rgba(255,255,255,0.40)' }}>
-                {NEARBY_DRIVERS.length} riders nearby
-              </span>
-            )}
-          </div>
-        </div>
+            {/* Route Distance & ETA + CTA (no fare display) */}
+            <div className="rounded-2xl p-3.5 space-y-3" style={{ background: 'rgba(2,6,23,0.45)', border: '1px solid rgba(255,255,255,0.07)' }}>
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-[10px] text-white/40 font-semibold uppercase tracking-wide">
+                    {activeRide ? 'Live trip' : 'Route estimate'}
+                  </p>
+                  <p className="text-base sm:text-lg font-black text-white leading-tight truncate">
+                    {activeRide || hasRouteInputs
+                      ? `${displayDistKm} km • ${displayEtaMin} min trip`
+                      : 'Select pickup & destination'}
+                  </p>
+                  <p className="text-[11px] text-white/55 font-semibold mt-0.5 truncate">
+                    {activeRide
+                      ? `${activeRide.pickupName} → ${activeRide.dropoffName}`
+                      : hasRouteInputs
+                        ? `${pickupText} → ${dropoffText}`
+                        : 'Choose Ashaiman hubs or type addresses'}
+                  </p>
+                </div>
+                {activeRide ? (
+                  <button
+                    onClick={handleCancelRide}
+                    className="px-4 py-3 rounded-2xl font-black text-sm transition-all active:scale-95 whitespace-nowrap flex-shrink-0"
+                    style={{ background: 'rgba(239,68,68,0.15)', color: '#f87171', border: '1px solid rgba(239,68,68,0.30)' }}
+                  >
+                    Cancel Ride
+                  </button>
+                ) : (
+                  <button
+                    id="pms-route-book-btn"
+                    onClick={handleBookRide}
+                    disabled={!hasRouteInputs}
+                    className="px-5 py-3.5 rounded-2xl font-black text-sm transition-all active:scale-95 whitespace-nowrap flex-shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
+                    style={{ background: YELLOW, color: '#111827', boxShadow: hasRouteInputs ? '0 8px 24px rgba(250,204,21,0.40)' : 'none' }}
+                  >
+                    {restoredDraft ? 'Confirm Booking' : 'Order Ride'}
+                  </button>
+                )}
+              </div>
 
-        {/* Leaflet map */}
-        <div className="flex-1 relative mx-4 md:mx-6 rounded-3xl overflow-hidden" style={{ minHeight: 320, border: '1px solid rgba(255,255,255,0.07)', boxShadow: '0 20px 60px rgba(0,0,0,0.55)' }}>
-          {/* Overlay badges */}
-          {activeRide ? (
-            <div className="absolute top-3 left-3 z-[1000] flex items-center gap-2 px-3 py-2 rounded-2xl" style={{ ...glass, pointerEvents: 'none' }}>
-              <span className="w-2 h-2 rounded-full" style={{ background: YELLOW }} />
-              <span className="text-xs font-bold text-white">{activeRide.pickupName}</span>
-              <svg viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,0.35)" strokeWidth="2" className="w-3 h-3"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
-              <span className="text-xs font-bold text-white">{activeRide.dropoffName}</span>
-              <span className="w-2 h-2 rounded-full bg-rose-500" />
+              {/* Status & Trust row */}
+              <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/10 flex-wrap">
+                <span
+                  className="inline-flex items-center gap-1.5 text-[11px] font-bold"
+                  style={{ color: '#34d399' }}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 flex-shrink-0" />
+                  <span>Verified riders • Safe transit</span>
+                </span>
+                {activeRide ? (
+                  <span className="text-[10px] font-black px-2.5 py-1 rounded-full" style={{ background: 'rgba(16,185,129,0.14)', border: '1px solid rgba(16,185,129,0.30)', color: '#10b981' }}>
+                    ● {activeRide.status === 'searching' ? 'Searching…' : activeRide.status === 'accepted' ? 'Accepted' : 'On way'}
+                  </span>
+                ) : (
+                  <span
+                    className="text-[10px] font-bold px-2.5 py-1 rounded-full"
+                    style={{
+                      background: nearbyDrivers.length > 0 ? 'rgba(16,185,129,0.12)' : 'rgba(255,255,255,0.06)',
+                      color: nearbyDrivers.length > 0 ? '#10b981' : 'rgba(255,255,255,0.55)',
+                    }}
+                  >
+                    {nearbyDrivers.length === 0
+                      ? '0 riders online'
+                      : `${nearbyDrivers.length} rider${nearbyDrivers.length === 1 ? '' : 's'} online`}
+                  </span>
+                )}
+              </div>
             </div>
-          ) : (
-            <div className="absolute top-3 left-3 z-[1000] flex items-center gap-2 px-3 py-2 rounded-2xl" style={{ ...glass, pointerEvents: 'none' }}>
-              <span className="w-2 h-2 rounded-full bg-blue-500" />
-              <span className="text-xs font-bold text-white">Your location · {zone.label}</span>
+          </div>
+
+          {/* Active ride progress & safety card inside sidebar */}
+          {activeRide && (
+            <div className="rounded-2xl p-4 space-y-3" style={glassBright}>
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-sm font-extrabold text-white">{activeRide.driverName}</p>
+                  <p className="text-[10px] text-white/45 font-medium">
+                    {activeRide.driverPlate ? `${activeRide.driverPlate} · ` : ''}Helmet PIN <span style={{ color: YELLOW }}>{activeRide.helmetPin}</span>
+                  </p>
+                </div>
+                <span className="text-xs font-black" style={{ color: YELLOW }}>{activeRide.progress}%</span>
+              </div>
+              <div className="relative w-full h-2 rounded-full overflow-hidden" style={{ background: 'rgba(255,255,255,0.08)' }}>
+                <div className="absolute inset-y-0 left-0 rounded-full transition-all duration-700" style={{ width: `${activeRide.progress}%`, background: `linear-gradient(90deg,${YELLOW},#f5b800)` }} />
+              </div>
+              <div className="flex justify-between text-[9px] text-white/35 font-semibold">
+                <span>{activeRide.pickupName}</span>
+                <span>{activeRide.dropoffName}</span>
+              </div>
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  id="pms-active-sos-btn"
+                  type="button"
+                  disabled={sosSending}
+                  onClick={handleTriggerSOS}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl text-xs font-black transition-all active:scale-95 disabled:opacity-60"
+                  style={{ background: 'rgba(239,68,68,0.18)', color: '#f87171', border: '1px solid rgba(239,68,68,0.40)' }}
+                >
+                  <ShieldAlert className="w-3.5 h-3.5" />
+                  <span>{sosSending ? 'Sending SOS…' : 'SOS Alert'}</span>
+                </button>
+                <button
+                  id="pms-active-share-btn"
+                  type="button"
+                  onClick={handleShareWhatsApp}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl text-xs font-black transition-all active:scale-95"
+                  style={{ background: 'rgba(16,185,129,0.16)', color: '#34d399', border: '1px solid rgba(16,185,129,0.35)' }}
+                >
+                  <Share2 className="w-3.5 h-3.5" />
+                  <span>Share Trip</span>
+                </button>
+              </div>
             </div>
           )}
+        </aside>
+
+        {/* Right decoupled map container — fills remaining screen on desktop */}
+        <section
+          aria-label="Live ride map"
+          className="flex-1 relative rounded-3xl overflow-hidden min-h-[340px] md:min-h-0"
+          style={{ border: '1px solid rgba(255,255,255,0.07)', boxShadow: '0 20px 60px rgba(0,0,0,0.55)' }}
+        >
+          {/* Overlay route badge */}
+          {activeRide ? (
+            <div className="absolute top-3 left-3 z-[1000] flex items-center gap-2 px-3 py-2 rounded-2xl max-w-[75%]" style={{ ...glass, pointerEvents: 'none' }}>
+              <span className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: YELLOW }} />
+              <span className="text-xs font-bold text-white truncate">{activeRide.pickupName}</span>
+              <svg viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,0.35)" strokeWidth="2" className="w-3 h-3 flex-shrink-0"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
+              <span className="text-xs font-bold text-white truncate">{activeRide.dropoffName}</span>
+              <span className="w-2 h-2 rounded-full bg-rose-500 flex-shrink-0" />
+            </div>
+          ) : (
+            <div className="absolute top-3 left-3 z-[1000] flex items-center gap-2 px-3 py-2 rounded-2xl max-w-[75%]" style={{ ...glass, pointerEvents: 'none' }}>
+              <span className="w-2 h-2 rounded-full bg-blue-500 flex-shrink-0" />
+              <span className="text-xs font-bold text-white truncate">
+                {hasRouteInputs ? `${pickupText} → ${dropoffText}` : 'Enter pickup & destination'}
+              </span>
+            </div>
+          )}
+
+          {/* Service badge */}
           <div className="absolute top-3 right-3 z-[1000] px-3 py-2 rounded-xl" style={glass}>
             <span className="text-[11px] font-black" style={{ color: YELLOW }}>{serviceMode === 'okada' ? '🛵 Okada' : '📦 Parcel'}</span>
           </div>
 
-          <MapContainer
-            center={[zone.lat, zone.lng]}
-            zoom={15}
-            style={{ height: '100%', width: '100%', minHeight: 320 }}
-            zoomControl={false}
-            attributionControl={false}
-            key={`map-${activeZone}-${activeRide ? 'active' : 'idle'}`}
+          {/* Floating GPS Re-center button (ready for real map API wiring) */}
+          <button
+            id="pms-map-recenter-btn"
+            type="button"
+            onClick={handleRecenterMap}
+            aria-label="Re-center map on current location"
+            title="Re-center map"
+            className="absolute bottom-4 right-4 z-[1000] w-11 h-11 rounded-2xl flex items-center justify-center transition-all duration-200 active:scale-90 hover:brightness-110 shadow-xl"
+            style={{
+              ...glassBright,
+              color: YELLOW,
+              border: '1px solid rgba(250,204,21,0.35)',
+            }}
           >
-            <TileLayer url={DARK_TILE_URL} attribution={DARK_TILE_ATTR} maxZoom={19} />
+            <LocateFixed className="w-5 h-5" />
+          </button>
 
-            {/* Passenger position — always visible */}
-            <Marker position={[zone.lat, zone.lng]} icon={passengerIcon}>
-              <Popup>You · {zone.label}</Popup>
-            </Marker>
-
-            {activeRide ? (
-              <>
-                {/* Active ride: yellow route line + A/B/driver markers */}
-                <Polyline
-                  positions={[[activeRide.pickupLat, activeRide.pickupLng], [activeRide.dropoffLat, activeRide.dropoffLng]]}
-                  pathOptions={{ color: YELLOW, weight: 7, opacity: 1, lineCap: 'round', lineJoin: 'round' }}
-                />
-                <Marker position={[activeRide.pickupLat, activeRide.pickupLng]} icon={pickupIcon}><Popup>{activeRide.pickupName}</Popup></Marker>
-                <Marker position={[activeRide.dropoffLat, activeRide.dropoffLng]} icon={dropoffIcon}><Popup>{activeRide.dropoffName}</Popup></Marker>
-                <Marker position={[activeRide.driverLat, activeRide.driverLng]} icon={vehicleIcon}><Popup>{activeRide.driverName}</Popup></Marker>
-              </>
-            ) : (
-              <>
-                {/* Idle: show nearby driver dots — no polyline */}
-                {NEARBY_DRIVERS.map((d, i) => (
-                  <Marker key={i} position={[d.lat, d.lng]} icon={driverDots[i]}>
-                    <Popup>{d.name} · Available</Popup>
-                  </Marker>
-                ))}
-              </>
-            )}
-          </MapContainer>
-        </div>
-
-        {/* Active ride: progress sheet below map */}
-        {activeRide && activeRide.progress > 0 && (
-          <div className="mx-4 md:mx-6 mt-3 rounded-2xl p-4 space-y-2" style={glassBright}>
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm font-extrabold text-white">{activeRide.driverName}</p>
-                <p className="text-[10px] text-white/40 font-medium">
-                  {activeRide.driverPlate ? `${activeRide.driverPlate} · ` : ''}Helmet PIN <span style={{ color: YELLOW }}>{activeRide.helmetPin}</span>
-                </p>
-              </div>
-              <span className="text-xs font-black" style={{ color: YELLOW }}>{activeRide.progress}%</span>
-            </div>
-            <div className="relative w-full h-2 rounded-full overflow-hidden" style={{ background: 'rgba(255,255,255,0.08)' }}>
-              <div className="absolute inset-y-0 left-0 rounded-full transition-all duration-700" style={{ width: `${activeRide.progress}%`, background: `linear-gradient(90deg,${YELLOW},#f5b800)` }} />
-            </div>
-            <div className="flex justify-between text-[9px] text-white/30 font-semibold">
-              <span>{activeRide.pickupName}</span>
-              <span>{activeRide.dropoffName}</span>
-            </div>
+          {/* Clean decoupled map slot/wrapper powered by Mapbox GL JS */}
+          <div
+            ref={mapContainerRef}
+            data-map-slot="safmove-main-map"
+            data-map-provider="mapbox"
+            className="w-full h-full min-h-[340px]"
+          >
+            <LiveMapView
+              ref={liveMapRef}
+              pickup={
+                activeRide
+                  ? { lat: activeRide.pickupLat, lng: activeRide.pickupLng, label: activeRide.pickupName }
+                  : pickupPoint
+                    ? { ...pickupPoint, label: pickupText || pickupPoint.label }
+                    : null
+              }
+              destination={
+                activeRide
+                  ? { lat: activeRide.dropoffLat, lng: activeRide.dropoffLng, label: activeRide.dropoffName }
+                  : dropoffPoint
+                    ? { ...dropoffPoint, label: dropoffText || dropoffPoint.label }
+                    : null
+              }
+              nearbyDrivers={activeRide ? [] : nearbyDrivers}
+              activeDriver={
+                activeRide
+                  ? { lat: activeRide.driverLat, lng: activeRide.driverLng, label: activeRide.driverName }
+                  : null
+              }
+              onRouteComputed={handleRouteComputed}
+              onRecenterFeedback={showToast}
+            />
           </div>
-        )}
+        </section>
       </div>
     );
   };
@@ -953,30 +1610,48 @@ export const PassengerMapScreen: React.FC<PassengerMapScreenProps> = ({
               <img src={resolvedAvatar} alt={displayName} className="w-full h-full object-cover"
                 onError={(e) => { e.currentTarget.src = `https://ui-avatars.com/api/?name=${encodeURIComponent(displayName)}&background=FACC15&color=111827&bold=true`; }} />
             </div>
-            <span className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-emerald-500 border-2 border-slate-900" title="Online" />
+            <span className={`absolute -bottom-1 -right-1 w-5 h-5 rounded-full border-2 border-slate-900 ${isAuthenticated ? 'bg-emerald-500' : 'bg-amber-400'}`} title={isAuthenticated ? 'Signed in' : 'Guest mode'} />
           </div>
           <div className="text-center">
             <p className="text-xl font-extrabold text-white">{displayName}</p>
             <p className="text-sm font-semibold mt-0.5" style={{ color: YELLOW }}>{displayUser}</p>
-            <p className="text-xs text-white/40 font-medium mt-1">{localProfile?.phone || '+233 24 000 0000'}</p>
+            {isAuthenticated ? (
+              <p className="text-xs text-white/40 font-medium mt-1">{localProfile?.phone || '+233 24 000 0000'}</p>
+            ) : (
+              <p className="text-xs text-white/50 font-medium mt-1 max-w-xs px-4">
+                Sign in or create an account to confirm rides, save places, and track live trips.
+              </p>
+            )}
           </div>
-          <div className="flex gap-12 text-center pt-1 justify-center">
-            {[{ label: 'Trips', value: '24' }, { label: 'Rating', value: '4.9 ★' }].map(({ label, value }) => (
-              <div key={label} className="min-w-[72px]">
-                <p className="text-base font-extrabold text-white">{value}</p>
-                <p className="text-[10px] text-white/40 font-semibold uppercase tracking-wider">{label}</p>
+          {isAuthenticated ? (
+            <>
+              <div className="flex gap-12 text-center pt-1 justify-center">
+                {[{ label: 'Trips', value: '24' }, { label: 'Rating', value: '4.9 ★' }].map(({ label, value }) => (
+                  <div key={label} className="min-w-[72px]">
+                    <p className="text-base font-extrabold text-white">{value}</p>
+                    <p className="text-[10px] text-white/40 font-semibold uppercase tracking-wider">{label}</p>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-          {/* Edit Profile button */}
-          <button
-            id="pms-edit-profile-btn"
-            onClick={openEditProfile}
-            className="flex items-center gap-2 px-5 py-2.5 rounded-2xl font-bold text-sm transition-all active:scale-95"
-            style={{ background: 'rgba(250,204,21,0.12)', border: `1px solid rgba(250,204,21,0.30)`, color: YELLOW }}>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="w-4 h-4"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
-            Edit Profile
-          </button>
+              {/* Edit Profile button */}
+              <button
+                id="pms-edit-profile-btn"
+                onClick={openEditProfile}
+                className="flex items-center gap-2 px-5 py-2.5 rounded-2xl font-bold text-sm transition-all active:scale-95"
+                style={{ background: 'rgba(250,204,21,0.12)', border: `1px solid rgba(250,204,21,0.30)`, color: YELLOW }}>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="w-4 h-4"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+                Edit Profile
+              </button>
+            </>
+          ) : (
+            <button
+              id="pms-guest-join-btn"
+              onClick={() => openRoleSelection('Choose Passenger or Driver to sign in or register.')}
+              className="flex items-center gap-2 px-6 py-3 rounded-2xl font-black text-sm transition-all active:scale-95"
+              style={{ background: YELLOW, color: '#111827', boxShadow: '0 8px 24px rgba(250,204,21,0.35)' }}>
+              Join / Switch Role
+            </button>
+          )}
         </div>
 
         {/* Menu list */}
@@ -1003,10 +1678,16 @@ export const PassengerMapScreen: React.FC<PassengerMapScreenProps> = ({
               icon: '🛟', label: 'Help & Support', sub: 'FAQs, Contact SafMove',
               onClick: () => showToast('Opening Help Centre…'),
             },
-            {
-              icon: '🚪', label: 'Sign Out', sub: '', danger: true,
-              onClick: handleSignOut,
-            },
+            ...(isAuthenticated
+              ? [{
+                  icon: '🚪', label: 'Sign Out', sub: '', danger: true,
+                  onClick: handleSignOut,
+                }]
+              : [{
+                  icon: '🚀', label: 'Join / Sign In', sub: 'Passenger or Driver Partner', danger: false,
+                  onClick: () => openRoleSelection('Choose Passenger or Driver to sign in or register.'),
+                }]
+            ),
           ].map(({ icon, label, sub, danger, onClick }) => (
             <button key={label} id={`pms-profile-${label.toLowerCase().replace(/[\s&]+/g, '-')}`}
               onClick={onClick}
@@ -1298,36 +1979,66 @@ export const PassengerMapScreen: React.FC<PassengerMapScreenProps> = ({
   return (
     <div
       id="passenger-map-screen"
-      className="min-h-screen flex flex-col select-none relative"
+      className="min-h-screen md:h-screen flex flex-col select-none relative md:overflow-hidden"
       style={{ background: 'linear-gradient(160deg,#020617 0%,#0f172a 50%,#020617 100%)', fontFamily: "'Plus Jakarta Sans','Inter',sans-serif" }}
     >
       {/* STICKY HEADER */}
       <header className="sticky top-0 z-50 flex-shrink-0 flex items-center gap-4 px-4 md:px-8 py-3.5" style={glass}>
         <div className="flex items-center gap-3 flex-1 min-w-0">
-          <div className="flex-shrink-0 w-12 h-12 rounded-full overflow-hidden cursor-pointer"
-            onClick={() => setActiveTab('profile')}
-            style={{ border: `2px solid ${YELLOW}`, boxShadow: '0 0 0 3px rgba(250,204,21,0.20)' }}>
-            <img src={resolvedAvatar} alt={displayName} className="w-full h-full object-cover"
-              onError={(e) => { e.currentTarget.src = `https://ui-avatars.com/api/?name=${encodeURIComponent(displayName)}&background=FACC15&color=111827&bold=true`; }} />
+          <div
+            className="flex-shrink-0 w-11 h-11 rounded-full overflow-hidden cursor-pointer flex items-center justify-center"
+            onClick={() => {
+              if (!isAuthenticated) {
+                openRoleSelection('Choose Passenger or Driver to sign in or register.');
+              } else {
+                setActiveTab('profile');
+              }
+            }}
+            style={{
+              background: isAuthenticated ? '#1e293b' : 'rgba(250,204,21,0.14)',
+              border: `2px solid ${YELLOW}`,
+              boxShadow: '0 0 0 3px rgba(250,204,21,0.18)',
+            }}
+          >
+            {isAuthenticated ? (
+              <img src={resolvedAvatar} alt={displayName} className="w-full h-full object-cover"
+                onError={(e) => { e.currentTarget.src = `https://ui-avatars.com/api/?name=${encodeURIComponent(displayName)}&background=FACC15&color=111827&bold=true`; }} />
+            ) : (
+              <User className="w-5 h-5" style={{ color: YELLOW }} aria-hidden="true" />
+            )}
           </div>
           <div className="min-w-0">
-            <p className="text-[11px] text-white/40 font-semibold tracking-wide">Welcome back 👋</p>
+            <p className="text-[11px] text-white/40 font-semibold tracking-wide">
+              {isAuthenticated ? 'Welcome back 👋' : 'Exploring as Guest'}
+            </p>
             <p className="text-base font-extrabold text-white leading-tight truncate">{displayName}</p>
             <p className="text-[11px] font-semibold truncate" style={{ color: YELLOW }}>{displayUser}</p>
           </div>
         </div>
 
-        <div className="hidden sm:flex items-center">
+        <div className="hidden md:flex items-center">
           <span className="text-[11px] font-black tracking-[0.18em] uppercase px-4 py-1.5 rounded-full"
             style={{ background: 'rgba(250,204,21,0.12)', border: '1px solid rgba(250,204,21,0.30)', color: YELLOW }}>
             SafMove · Ashaiman
           </span>
         </div>
 
-        <div className="flex items-center gap-2.5">
-          <div className="hidden lg:flex w-9 h-9 rounded-xl overflow-hidden flex-shrink-0" style={{ border: '1px solid rgba(255,255,255,0.10)' }}>
-            <img src="/display.png" alt="SafMove display" className="w-full h-full object-cover" />
-          </div>
+        <div className="flex items-center gap-2">
+          <button
+            id="pms-role-switch-btn"
+            type="button"
+            onClick={() => openRoleSelection()}
+            className="flex-shrink-0 px-3 sm:px-4 py-2.5 rounded-2xl text-[11px] sm:text-xs font-black transition-all duration-200 active:scale-95 whitespace-nowrap"
+            style={{
+              background: isAuthenticated ? 'rgba(250,204,21,0.14)' : YELLOW,
+              color: isAuthenticated ? YELLOW : '#111827',
+              border: isAuthenticated ? '1px solid rgba(250,204,21,0.35)' : 'none',
+              boxShadow: isAuthenticated ? undefined : '0 4px 16px rgba(250,204,21,0.35)',
+            }}
+          >
+            <span className="sm:hidden">{isAuthenticated ? 'Role' : 'Join'}</span>
+            <span className="hidden sm:inline">{isAuthenticated ? 'Switch Role' : 'Join / Switch Role'}</span>
+          </button>
           <button id="pms-notification-btn" aria-label="Notifications"
             onClick={() => setShowNotif(true)}
             className="relative flex-shrink-0 w-11 h-11 rounded-2xl flex items-center justify-center transition-all duration-200 active:scale-90" style={glassBright}>
@@ -1342,18 +2053,37 @@ export const PassengerMapScreen: React.FC<PassengerMapScreenProps> = ({
       </header>
 
       {/* TAB CONTENT */}
-      {activeTab === 'home'    && <HomeView />}
-      {activeTab === 'route'   && <RouteView />}
+      {activeTab === 'home'    && renderHomeView()}
+      {activeTab === 'route'   && renderRouteView()}
       {activeTab === 'profile' && <ProfileView />}
 
-      {/* STICKY BOTTOM NAV */}
-      <nav id="pms-bottom-nav" className="sticky bottom-0 z-50 w-full flex-shrink-0"
-        style={{ background: 'rgba(9,15,30,0.92)', backdropFilter: 'blur(20px)', WebkitBackdropFilter: 'blur(20px)', borderTop: '1px solid rgba(255,255,255,0.07)' }}>
+      {/* STICKY / FIXED BOTTOM NAV */}
+      <nav
+        id="pms-bottom-nav"
+        className="fixed bottom-0 inset-x-0 z-50 md:sticky md:inset-x-auto w-full flex-shrink-0"
+        style={{
+          background: 'rgba(9,15,30,0.94)',
+          backdropFilter: 'blur(20px)',
+          WebkitBackdropFilter: 'blur(20px)',
+          borderTop: '1px solid rgba(255,255,255,0.07)',
+          paddingBottom: 'env(safe-area-inset-bottom, 0px)',
+        }}
+      >
         <div className="flex items-center justify-around max-w-lg mx-auto px-4 py-2.5">
           {NAV_ITEMS.map(({ id, label, icon }) => {
             const isActive = activeTab === id;
             return (
-              <button key={id} id={`pms-nav-${id}`} onClick={() => setActiveTab(id)} aria-label={label}
+              <button
+                key={id}
+                id={`pms-nav-${id}`}
+                onClick={() => {
+                  if (id === 'profile' && !isAuthenticated) {
+                    openRoleSelection('Sign in or register as a Passenger or Driver to view your profile.');
+                    return;
+                  }
+                  setActiveTab(id);
+                }}
+                aria-label={label}
                 className="flex flex-col items-center gap-1 px-6 py-2 rounded-2xl transition-all duration-200 active:scale-90"
                 style={isActive
                   ? { background: `linear-gradient(135deg,${YELLOW} 0%,#f5b800 100%)`, color: '#111827', boxShadow: '0 4px 16px rgba(250,204,21,0.40)' }
@@ -1372,6 +2102,17 @@ export const PassengerMapScreen: React.FC<PassengerMapScreenProps> = ({
       {showNotif        && renderNotifSheet()}
       {showPayment      && renderPaymentSheet()}
       {showSavedPlaces  && renderSavedPlacesSheet()}
+      {showRoleModal && (
+        <RoleSelection
+          isModal
+          onClose={() => {
+            setShowRoleModal(false);
+            setRolePromptMessage(undefined);
+          }}
+          promptMessage={rolePromptMessage}
+          onSelectRole={handleRoleChosen}
+        />
+      )}
 
       {/* TOAST */}
       {toastMsg && <Toast msg={toastMsg} onDone={() => setToastMsg('')} />}

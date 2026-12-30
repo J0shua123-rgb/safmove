@@ -1,20 +1,8 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { LandingPage } from './components/landing/LandingPage';
-import { UserPortal } from './components/user/UserPortal';
-import { DriverPortal } from './components/driver/DriverPortal';
-import { AdminPortal } from './pages/admin/AdminPortal';
+import React, { Suspense, useState, useEffect, useCallback, useRef } from 'react';
 import { OfflineIndicator } from './components/common/OfflineIndicator';
 import { ToastProvider, useToast } from './components/common/ToastNotification';
-import { SplashScreen } from './pages/SplashScreen';
-import { WelcomeScreen } from './pages/WelcomeScreen';
 import { RoleSelection } from './components/landing/RoleSelection';
-import { UserDashboard } from './pages/UserDashboard';
-import { MapTripView } from './pages/MapTripView';
-import { PassengerRegister } from './pages/PassengerRegister';
 import { PassengerMapScreen } from './pages/PassengerMapScreen';
-import { DriverRegistration } from './pages/DriverRegistration';
-import { DriverDashboard } from './pages/DriverDashboard';
-import { DriverPendingScreen } from './pages/DriverPendingScreen';
 import { DriverProfile, TripOrder, UserProfile } from './types';
 import {
   SafMoveAPI,
@@ -25,8 +13,58 @@ import {
   clearDriverSession,
 } from './lib/supabase';
 
+// Lazy-load secondary & admin screens so guests get an instant initial bundle
+const AdminPortal = React.lazy(() => import('./pages/admin/AdminPortal'));
+const UserPortal = React.lazy(() =>
+  import('./components/user/UserPortal').then((m) => ({ default: m.UserPortal }))
+);
+const WelcomeScreen = React.lazy(() => import('./pages/WelcomeScreen'));
+const UserDashboard = React.lazy(() =>
+  import('./pages/UserDashboard').then((m) => ({ default: m.UserDashboard }))
+);
+const MapTripView = React.lazy(() =>
+  import('./pages/MapTripView').then((m) => ({ default: m.MapTripView }))
+);
+const PassengerRegister = React.lazy(() =>
+  import('./pages/PassengerRegister').then((m) => ({ default: m.PassengerRegister }))
+);
+const DriverRegistration = React.lazy(() =>
+  import('./pages/DriverRegistration').then((m) => ({ default: m.DriverRegistration }))
+);
+const DriverDashboard = React.lazy(() => import('./pages/DriverDashboard'));
+const DriverPendingScreen = React.lazy(() =>
+  import('./pages/DriverPendingScreen').then((m) => ({ default: m.DriverPendingScreen }))
+);
+
+function RouteFallback() {
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-[#0B0F1A] text-slate-200">
+      <div className="flex items-center gap-3 text-sm font-semibold">
+        <div className="w-5 h-5 border-2 border-yellow-400 border-t-transparent rounded-full animate-spin" />
+        <span>Loading SafMove…</span>
+      </div>
+    </div>
+  );
+}
+
+function getInitialRouteFromHash(): AppRoute {
+  if (typeof window === 'undefined') return 'passengerMap';
+  const hash = window.location.hash.toLowerCase();
+  if (hash.includes('driver-register')) return 'driverRegister';
+  if (hash.includes('passenger-register') || hash.includes('register-passenger')) return 'passengerRegister';
+  if (hash.includes('driver-pending')) return 'driverPending';
+  if (hash.includes('driver-rejected')) return 'driverRejected';
+  if (hash.includes('role-select')) return 'roleSelect';
+  if (hash.includes('welcome') || hash.includes('splash')) return 'splash';
+  if (hash.includes('admin') || hash.includes('secret-admin-portal')) return 'admin';
+  if (hash.includes('dashboard')) return 'dashboard';
+  if (hash.includes('map-trip')) return 'mapTrip';
+  if (hash.includes('user')) return 'user';
+  if (hash.includes('driver')) return 'driver';
+  return 'passengerMap';
+}
+
 export type AppRoute =
-  | 'landing'
   | 'user'
   | 'driver'
   | 'admin'
@@ -42,16 +80,17 @@ export type AppRoute =
 
 function AppContent() {
   const { showToast } = useToast();
-  const [currentRoute, setCurrentRoute] = useState<AppRoute>('splash');
-  const [isInitialized, setIsInitialized] = useState(false);
+  const [currentRoute, setCurrentRoute] = useState<AppRoute>(() => getInitialRouteFromHash());
+  const [isInitialized, setIsInitialized] = useState(true); // Non-blocking boot: render dark shell immediately
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [driverProfile, setDriverProfile] = useState<DriverProfile | null>(null);
+  const [authReconnecting, setAuthReconnecting] = useState(false);
+  const inFlightAuthResolveRef = useRef<{ userId: string; promise: Promise<void> } | null>(null);
 
   const navigateTo = useCallback((route: AppRoute) => {
     setCurrentRoute(route);
     switch (route) {
       case 'splash': window.location.hash = '#/'; break;
-      case 'landing': window.location.hash = ''; break;
       case 'roleSelect': window.location.hash = '#/role-select'; break;
       case 'passengerRegister': window.location.hash = '#/passenger-register'; break;
       case 'passengerMap': window.location.hash = '#/passenger-map'; break;
@@ -75,131 +114,163 @@ function AppContent() {
     setDriverProfile(null);
     clearLocalPassengerProfile();
     clearDriverSession();
-    window.location.hash = '';
-    setCurrentRoute('landing');
+    window.location.hash = '#/passenger-map';
+    setCurrentRoute('passengerMap');
   };
 
-  // ── Session Resolution & Strict Approval Guard ──────────────────────────────
+  // ── Session Resolution & Strict Approval Guard (deduplicated + offline-safe) ──
   const resolveSessionUser = useCallback(async (session: any, checkHash = false) => {
-    if (!session?.user) {
+    const userId = session?.user?.id;
+    if (!userId) {
       setIsInitialized(true);
       return;
     }
 
-    try {
-      const userRole = session.user.user_metadata?.role;
-      console.log('👤 Resolving live Supabase session for:', session.user.id, 'Metadata role:', userRole);
+    // Coalesce concurrent auth guard checks for the same user
+    const inFlight = inFlightAuthResolveRef.current;
+    if (inFlight && inFlight.userId === userId) {
+      return inFlight.promise;
+    }
 
-      // Check live drivers table in Supabase
-      if (supabase) {
-        const { data: driverRow, error: driverErr } = await supabase
-          .from('drivers')
-          .select('*')
-          .or(`user_id.eq.${session.user.id},id.eq.${session.user.id}`)
-          .order('registeredAt', { ascending: false })
-          .limit(1)
-          .maybeSingle();
+    const run = (async () => {
+      try {
+        const userRole = session.user.user_metadata?.role;
+        const online = typeof navigator === 'undefined' ? true : navigator.onLine;
 
-        if (driverErr) {
-          console.error('❌ Error fetching driver row in auth guard:', driverErr);
-        }
+        // Check live drivers table in Supabase only when online
+        if (supabase && online) {
+          const { data: driverRow, error: driverErr } = await supabase
+            .from('drivers')
+            .select('*')
+            .or(`user_id.eq.${userId},id.eq.${userId}`)
+            .order('registeredAt', { ascending: false })
+            .limit(1)
+            .maybeSingle();
 
-        if (driverRow || userRole === 'driver') {
-          if (driverRow) {
-            setDriverProfile(driverRow as DriverProfile);
-            const status = (driverRow.status || 'pending').toLowerCase();
-            console.log('🚦 Driver Approval Status from Supabase:', status);
+          if (driverErr) {
+            console.warn('[Auth] Driver guard lookup failed:', driverErr.message);
+          }
 
-            if (status === 'approved' || status === 'verified') {
-              navigateTo('driver');
-            } else if (status === 'rejected') {
-              navigateTo('driverRejected');
+          if (driverRow || userRole === 'driver') {
+            if (driverRow) {
+              setDriverProfile(driverRow as DriverProfile);
+              const status = (driverRow.status || 'pending').toLowerCase();
+
+              if (status === 'approved' || status === 'verified') {
+                navigateTo('driver');
+              } else if (status === 'rejected') {
+                navigateTo('driverRejected');
+              } else {
+                // 'pending' -> Strictly lock access on the Pending Admin Approval screen
+                navigateTo('driverPending');
+              }
+              return;
             } else {
-              // 'pending' -> Strictly lock access on the Pending Admin Approval screen
-              navigateTo('driverPending');
+              if (checkHash) {
+                navigateTo('passengerMap');
+              }
+              return;
             }
-            setIsInitialized(true);
-            return;
-          } else {
-            // Marked as driver but no drivers record exists in DB yet
-            navigateTo('driverRegister');
-            setIsInitialized(true);
-            return;
           }
         }
-      }
 
-      // Passenger user: bypass landing/registration and land directly in PassengerMapScreen!
-      const passenger: UserProfile = {
-        id: session.user.id,
-        username: session.user.email?.split('@')[0] || 'passenger',
-        fullName: session.user.user_metadata?.full_name || session.user.email?.split('@')[0] || 'Daniel',
-        phone: session.user.user_metadata?.phone || '',
-        email: session.user.email || '',
-        avatarUrl: session.user.user_metadata?.avatar_url || '',
-        role: 'user',
-        trustedContactName: '',
-        trustedContactPhone: '',
-        createdAt: session.user.created_at,
-      };
-      setUserProfile(passenger);
-      navigateTo('passengerMap');
-    } catch (err) {
-      console.error('❌ Exception in resolveSessionUser:', err);
-    } finally {
-      setIsInitialized(true);
-    }
+        // Passenger user: land directly in PassengerMapScreen
+        const passenger: UserProfile = {
+          id: userId,
+          username: session.user.email?.split('@')[0] || 'passenger',
+          fullName: session.user.user_metadata?.full_name || session.user.email?.split('@')[0] || 'Daniel',
+          phone: session.user.user_metadata?.phone || '',
+          email: session.user.email || '',
+          avatarUrl: session.user.user_metadata?.avatar_url || '',
+          role: 'user',
+          trustedContactName: '',
+          trustedContactPhone: '',
+          createdAt: session.user.created_at,
+        };
+        setUserProfile(passenger);
+        navigateTo('passengerMap');
+      } catch (err: any) {
+        if (typeof navigator === 'undefined' || navigator.onLine) {
+          console.warn('[Auth] Exception in resolveSessionUser:', err?.message || err);
+        }
+      } finally {
+        setIsInitialized(true);
+        if (inFlightAuthResolveRef.current?.userId === userId) {
+          inFlightAuthResolveRef.current = null;
+        }
+      }
+    })();
+
+    inFlightAuthResolveRef.current = { userId, promise: run };
+    return run;
   }, [navigateTo]);
 
-  // Strict Supabase Auth session management
+  // Non-blocking Supabase Auth session management (short timeout, never stalls guest UI)
   useEffect(() => {
-    if (!supabase) {
-      setIsInitialized(true);
-      setCurrentRoute('landing');
-      return;
-    }
+    if (!supabase) return;
 
-    // Check initial session
+    let cancelled = false;
+
+    const withAuthTimeout = <T,>(promise: PromiseLike<T>, ms: number): Promise<T> =>
+      new Promise<T>((resolve, reject) => {
+        const timer = window.setTimeout(() => reject(new Error('auth_timeout')), ms);
+        Promise.resolve(promise).then(
+          (val) => { window.clearTimeout(timer); resolve(val); },
+          (err) => { window.clearTimeout(timer); reject(err); }
+        );
+      });
+
     const initializeAuth = async () => {
-      const { data: { session } } = await supabase!.auth.getSession();
-      if (session) {
-        await resolveSessionUser(session, true);
-      } else {
-        // No session: determine route based on current hash or default to splash
-        const hash = window.location.hash.toLowerCase();
-        if (hash.includes('driver-register')) {
-          setCurrentRoute('driverRegister');
-        } else if (hash.includes('passenger-register')) {
-          setCurrentRoute('passengerRegister');
-        } else if (hash.includes('role-select')) {
-          setCurrentRoute('roleSelect');
-        } else if (hash.includes('admin') || hash.includes('secret-admin-portal')) {
-          setCurrentRoute('admin');
-        } else {
-          setCurrentRoute('splash');
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        if (!cancelled) setAuthReconnecting(true);
+        return;
+      }
+      try {
+        const { data: { session } } = await withAuthTimeout(supabase!.auth.getSession(), 3500);
+        if (cancelled) return;
+        setAuthReconnecting(false);
+        if (session) {
+          await resolveSessionUser(session, true);
         }
-        setIsInitialized(true);
+      } catch (err: any) {
+        if (!cancelled) {
+          setAuthReconnecting(true);
+          console.warn('[Auth] Non-blocking session check skipped:', err?.message || err);
+        }
+      } finally {
+        if (!cancelled) setIsInitialized(true);
       }
     };
 
     initializeAuth();
 
+    const handleRetry = () => {
+      if (!cancelled) initializeAuth();
+    };
+    window.addEventListener('online', handleRetry);
+    window.addEventListener('safmove:retry_connection', handleRetry);
+
     // Listen for global auth state changes
     const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
-      console.log('🔄 Supabase Auth State Changed:', event, session?.user?.id);
+      if (cancelled) return;
       if (event === 'SIGNED_OUT') {
         setUserProfile(null);
         setDriverProfile(null);
+        setAuthReconnecting(false);
         clearLocalPassengerProfile();
         clearDriverSession();
-        window.location.hash = '';
-        setCurrentRoute('landing');
+        window.location.hash = '#/passenger-map';
+        setCurrentRoute('passengerMap');
       } else if (event === 'SIGNED_IN' && session) {
+        setAuthReconnecting(false);
         await resolveSessionUser(session);
       }
     });
 
     return () => {
+      cancelled = true;
+      window.removeEventListener('online', handleRetry);
+      window.removeEventListener('safmove:retry_connection', handleRetry);
       subscription.unsubscribe();
     };
   }, [resolveSessionUser]);
@@ -300,9 +371,11 @@ function AppContent() {
       } else if (hash.includes('driver')) {
         setCurrentRoute('driver');
 
-        // ── Root / welcome ──────────────────────────────────────────────────
-      } else if (hash === '#/' || hash === '') {
+        // ── Root / welcome (guest-first exploration by default) ────────────
+      } else if (hash.includes('welcome') || hash.includes('splash')) {
         setCurrentRoute('splash');
+      } else if (hash === '#/' || hash === '') {
+        setCurrentRoute('passengerMap');
       }
     };
 
@@ -311,23 +384,30 @@ function AppContent() {
   }, [isInitialized]);
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 font-['Plus_Jakarta_Sans',sans-serif]">
-      {/* Offline connectivity indicator banner */}
+    <div className="min-h-screen bg-[#0B0F1A] text-slate-100 font-['Plus_Jakarta_Sans',sans-serif]">
+      {/* Offline / reconnecting indicator banner (non-blocking) */}
       <OfflineIndicator />
-
-      {/* Show loading state during initialization */}
-      {!isInitialized && (
-        <div className="flex items-center justify-center min-h-screen bg-slate-50">
-          <div className="text-center">
-            <div className="w-12 h-12 border-4 border-emerald-600 border-t-transparent rounded-full animate-spin mx-auto mb-4"></div>
-            <p className="text-slate-600 font-medium">Loading SafMove...</p>
-          </div>
+      {authReconnecting && (
+        <div
+          role="status"
+          className="fixed bottom-20 md:bottom-4 left-1/2 -translate-x-1/2 z-[1400] flex items-center gap-2 rounded-full bg-slate-900/95 border border-yellow-400/35 px-3.5 py-1.5 text-[11px] font-semibold text-slate-200 shadow-lg"
+        >
+          <span className="w-2 h-2 rounded-full bg-yellow-400 animate-pulse" />
+          <span>Session check delayed — browsing as guest</span>
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent('safmove:retry_connection'))}
+            className="text-yellow-400 font-bold underline ml-1"
+          >
+            Retry
+          </button>
         </div>
       )}
 
+      <Suspense fallback={<RouteFallback />}>
       {/* ── Standalone pages (no legacy portal) ─────────────────────────── */}
       {isInitialized && currentRoute === 'splash' && (
-        <WelcomeScreen onGo={() => navigateTo('roleSelect')} />
+        <WelcomeScreen onGo={() => navigateTo('passengerMap')} />
       )}
 
       {isInitialized && currentRoute === 'roleSelect' && (
@@ -338,7 +418,7 @@ function AppContent() {
 
       {isInitialized && currentRoute === 'passengerRegister' && (
         <PassengerRegister
-          onBack={() => navigateTo('roleSelect')}
+          onBack={() => navigateTo('passengerMap')}
           onRegistered={(profile) => {
             setUserProfile(profile);
             navigateTo('passengerMap');
@@ -348,7 +428,7 @@ function AppContent() {
 
       {isInitialized && currentRoute === 'driverRegister' && (
         <DriverRegistration
-          onBack={() => navigateTo('roleSelect')}
+          onBack={() => navigateTo('passengerMap')}
           onRegistered={(driver) => setDriverProfile(driver)}
           onEnterDashboard={(driver) => {
             setDriverProfile(driver);
@@ -360,9 +440,11 @@ function AppContent() {
       {isInitialized && currentRoute === 'passengerMap' && (
         <PassengerMapScreen
           userProfile={userProfile}
+          onSelectRole={(role) =>
+            navigateTo(role === 'passenger' ? 'passengerRegister' : 'driverRegister')
+          }
           onSignOut={() => {
             handleSignOut();
-            navigateTo('splash');
           }}
         />
       )}
@@ -419,15 +501,9 @@ function AppContent() {
       )}
 
       {/* ── Role-Based Portal Views ──────────────────────────────────────── */}
-      {isInitialized && currentRoute === 'landing' && (
-        <LandingPage
-          onSelectRole={(role) => navigateTo(role)}
-        />
-      )}
-
       {isInitialized && currentRoute === 'user' && (
         <UserPortal
-          onBackToHome={() => navigateTo('landing')}
+          onBackToHome={() => navigateTo('splash')}
           onSwitchToDriver={() => navigateTo('driver')}
           drivers={drivers}
           userProfile={userProfile}
@@ -455,7 +531,7 @@ function AppContent() {
           <DriverDashboard
             driverProfile={driverProfile}
             onBack={() => navigateTo('roleSelect')}
-            onBackToHome={() => navigateTo('landing')}
+            onBackToHome={() => navigateTo('splash')}
             onSignOut={handleSignOut}
             onSwitchToUser={() => navigateTo('user')}
           />
@@ -505,7 +581,7 @@ function AppContent() {
 
       {isInitialized && currentRoute === 'admin' && (
         <AdminPortal
-          onBackToHome={() => navigateTo('landing')}
+          onBackToHome={() => navigateTo('splash')}
           onSwitchToUser={() => navigateTo('user')}
           drivers={drivers}
           trips={trips}
@@ -513,6 +589,7 @@ function AppContent() {
           onRejectDriver={handleRejectDriver}
         />
       )}
+      </Suspense>
     </div>
   );
 }

@@ -640,7 +640,7 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
     return `${hrs} hrs`;
   }, [onlineSeconds]);
 
-  // ── Toggle Duty Status ───────────────────────────────────────────────────────
+  // ── Toggle Duty Status (syncs both drivers & driver_locations) ───────────────
   const handleToggleOnline = async () => {
     const nextStatus = !isOnline;
     setIsOnline(nextStatus);
@@ -650,6 +650,17 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
     }
     if (!nextStatus) {
       setActiveDispatch(null);
+      if (supabase && profile?.id) {
+        supabase
+          .from('driver_locations')
+          .update({ is_active: false, last_updated: new Date().toISOString() })
+          .eq('driver_id', profile.id)
+          .then(({ error }) => {
+            if (error) {
+              console.warn('[DriverDashboard] driver_locations offline update warning:', error.message);
+            }
+          });
+      }
     }
   };
 
@@ -665,20 +676,21 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
     }
   };
 
-  // ── 1. Real-World Driver Metrics from Supabase ──────────────────────────────
+  // ── 1. Real-World Driver Metrics from Supabase (bounded pagination) ──────────
   useEffect(() => {
     const fetchRealDriverMetrics = async () => {
       if (!supabase || !profile?.id) return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
       try {
-        console.log('📊 Querying real completed trips for driver:', profile.id);
         const { data: driverTrips, error } = await supabase
           .from('trips')
-          .select('*')
+          .select('id, userName, userPhone, pickupLocation, dropoffLocation, fare_amount, fareGHS, paymentMethod, createdAt, estDurationMinutes, distanceKm, status')
           .or(`driver_id.eq.${profile.id},driverId.eq.${profile.id}`)
-          .order('createdAt', { ascending: false });
+          .order('createdAt', { ascending: false })
+          .range(0, 49);
 
         if (error) {
-          console.error('❌ Error fetching driver trips from Supabase:', error);
+          console.warn('[DriverDashboard] Error fetching driver trips:', error.message);
           return;
         }
 
@@ -729,11 +741,91 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
     fetchRealDriverMetrics();
   }, [profile?.id]);
 
-  // ── 2. Realtime Subscription for Real Inbound Dispatches ────────────────────
+  // ── 1b. Throttled Live GPS Broadcasting (>= 4.5s OR > 18m displacement) ──────
+  useEffect(() => {
+    if (!isOnline || !supabase || !profile?.id) return;
+    if (typeof navigator === 'undefined' || !navigator.geolocation) return;
+
+    let lastSentAt = 0;
+    let lastLat: number | null = null;
+    let lastLng: number | null = null;
+
+    const haversineMeters = (lat1: number, lng1: number, lat2: number, lng2: number): number => {
+      const toRad = (deg: number) => (deg * Math.PI) / 180;
+      const R = 6371000;
+      const dLat = toRad(lat2 - lat1);
+      const dLng = toRad(lng2 - lng1);
+      const a =
+        Math.sin(dLat / 2) ** 2 +
+        Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+      return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    };
+
+    const watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        if (!navigator.onLine || !supabase) return;
+        const { latitude, longitude, heading, speed } = pos.coords;
+        const now = Date.now();
+        const elapsed = now - lastSentAt;
+        const movedMeters =
+          lastLat !== null && lastLng !== null
+            ? haversineMeters(lastLat, lastLng, latitude, longitude)
+            : Infinity;
+
+        // Throttle writes to avoid DB churn: send only after >= 4.5s OR > 18m moved
+        if (elapsed < 4500 && movedMeters < 18) return;
+
+        lastSentAt = now;
+        lastLat = latitude;
+        lastLng = longitude;
+
+        // Upsert single checkpoint row per driver_id in driver_locations
+        supabase
+          .from('driver_locations')
+          .upsert(
+            {
+              driver_id: profile.id,
+              lat: latitude,
+              lng: longitude,
+              heading: heading ?? 0,
+              speed_kmh: speed ? Number((speed * 3.6).toFixed(1)) : 0,
+              is_active: true,
+              last_updated: new Date().toISOString(),
+            },
+            { onConflict: 'driver_id' }
+          )
+          .then(({ error }) => {
+            if (error) {
+              console.warn('[DriverDashboard] driver_locations upsert warning:', error.message);
+            }
+          });
+
+        // Keep drivers table coords synced for approved online rider radar
+        supabase
+          .from('drivers')
+          .update({ currentLat: latitude, currentLng: longitude })
+          .eq('id', profile.id)
+          .then(({ error }) => {
+            if (error) {
+              console.warn('[DriverDashboard] drivers coord sync warning:', error.message);
+            }
+          });
+      },
+      (err) => {
+        console.warn('[DriverDashboard] GPS watch error:', err.message);
+      },
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 }
+    );
+
+    return () => {
+      navigator.geolocation.clearWatch(watchId);
+    };
+  }, [isOnline, profile?.id]);
+
+  // ── 2. Scoped Realtime Subscription for Real Inbound Dispatches ─────────────
   useEffect(() => {
     if (!isOnline || rideStage !== 'idle' || !supabase) return;
 
-    console.log('📡 Driver online: listening for live ride dispatches on trips table...');
     const channel = supabase
       .channel('driver_live_dispatches')
       .on(
@@ -742,6 +834,7 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
           event: 'INSERT',
           schema: 'public',
           table: 'trips',
+          filter: 'status=eq.requested',
         },
         (payload) => {
           const trip = payload.new as any;
@@ -813,37 +906,75 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
     };
   }, [activeDispatch, rideStage, soundEnabled]);
 
-  // ── Accept / Decline Dispatch ────────────────────────────────────────────────
+  // ── Accept / Decline Dispatch (atomic RPC prevents double-bookings) ─────────
   const handleAcceptDispatch = async () => {
     if (!activeDispatch) return;
     if (timerRef.current) clearInterval(timerRef.current);
+
+    if (supabase && activeDispatch.id) {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setTripToast('You appear offline — reconnect to accept this ride.');
+        setTimeout(() => setTripToast(''), 4000);
+        return;
+      }
+
+      try {
+        const { error: rpcError } = await supabase.rpc('accept_trip', {
+          p_trip_id: activeDispatch.id,
+          p_driver_id: profile.id,
+        });
+
+        if (rpcError) {
+          const msg = (rpcError.message || '').toUpperCase();
+          if (msg.includes('TRIP_ALREADY_CLAIMED')) {
+            setActiveDispatch(null);
+            setTripToast('Trip was already accepted by another rider.');
+            setTimeout(() => setTripToast(''), 4000);
+            return;
+          }
+          // Fallback only if RPC is not deployed yet in Supabase SQL Editor
+          if (rpcError.code === 'PGRST202' || msg.includes('COULD NOT FIND THE FUNCTION')) {
+            const { data: claimed, error: fallbackErr } = await supabase
+              .from('trips')
+              .update({
+                status: 'accepted',
+                driverId: profile.id,
+                driver_id: profile.id,
+                driverName: profile.fullName,
+                driverPhone: profile.phone,
+                driverPlate: profile.motorcyclePlate,
+                driverPhoto: profile.avatarUrl || null,
+                updatedAt: new Date().toISOString(),
+                updated_at: new Date().toISOString(),
+              })
+              .eq('id', activeDispatch.id)
+              .eq('status', 'requested')
+              .select('id')
+              .maybeSingle();
+
+            if (fallbackErr) throw fallbackErr;
+            if (!claimed) {
+              setActiveDispatch(null);
+              setTripToast('Trip was already accepted by another rider.');
+              setTimeout(() => setTripToast(''), 4000);
+              return;
+            }
+          } else {
+            throw rpcError;
+          }
+        }
+      } catch (err: any) {
+        console.error('Failed to atomically accept trip in Supabase:', err);
+        setTripToast('Could not accept trip — please retry.');
+        setTimeout(() => setTripToast(''), 4000);
+        return;
+      }
+    }
+
     if (soundEnabled) playBeep(1046, 'sine', 0.3);
     setRideStage('to_pickup');
     setTripToast(`Ride Accepted! Navigate to ${activeDispatch.pickupAddress}`);
     setTimeout(() => setTripToast(''), 4000);
-
-    // Sync accept state to live Supabase trip
-    if (supabase && activeDispatch.id) {
-      try {
-        await supabase
-          .from('trips')
-          .update({
-            status: 'accepted',
-            driverId: profile.id,
-            driver_id: profile.id,
-            driverName: profile.fullName,
-            driverPhone: profile.phone,
-            driverPlate: profile.motorcyclePlate,
-            driverPhoto: profile.avatarUrl || null,
-            updatedAt: new Date().toISOString(),
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', activeDispatch.id);
-        console.log('✅ Updated trip status to accepted in Supabase:', activeDispatch.id);
-      } catch (err) {
-        console.error('Failed to update trip to accepted in Supabase:', err);
-      }
-    }
   };
 
   const handleDeclineDispatch = () => {
@@ -879,7 +1010,7 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
   const handleVerifyPinAndStart = async () => {
     if (!activeDispatch) return;
     if (enteredPin.trim() !== activeDispatch.tripPin) {
-      setPinError(`Invalid PIN. Passenger's PIN is ${activeDispatch.tripPin}`);
+      setPinError('Invalid PIN. Please ask the passenger for their 4-digit ride PIN.');
       if (soundEnabled) playBeep(260, 'sawtooth', 0.3);
       return;
     }

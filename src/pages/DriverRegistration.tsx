@@ -185,68 +185,89 @@ const StepBar: React.FC<{ current: number; total: number }> = ({ current, total 
   </div>
 );
 
-// ─── Pending Admin Approval Screen ───────────────────────────────────────────
+// ─── Pending Admin Approval Screen (real Realtime listener — no self-approval) ──
 const PendingApprovalScreen: React.FC<{
   driver: DriverProfile;
   onEnterDashboard: (driver: DriverProfile) => void;
 }> = ({ driver, onEnterDashboard }) => {
-  const [countdown, setCountdown] = useState(3);
-  const [approving, setApproving] = useState(false);
-  const timerRef = useRef<NodeJS.Timeout | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [statusMessage, setStatusMessage] = useState('');
+  const [currentStatus, setCurrentStatus] = useState(driver.status || 'pending');
 
-  const handleSimulateApproval = async () => {
-    if (approving) return;
-    if (timerRef.current) clearInterval(timerRef.current);
-    setApproving(true);
-    try {
-      if (isSupabaseConfigured && supabase) {
-        console.log('⚡ Updating driver status to approved in Supabase drivers table:', driver.id);
-        const { error: updateErr } = await supabase
-          .from('drivers')
-          .update({ status: 'approved' })
-          .eq('id', driver.id);
-
-        if (updateErr) {
-          console.error('❌ Failed to update driver status in Supabase:', updateErr);
-        } else {
-          console.log('✅ Driver status successfully updated to approved in Supabase:', driver.id);
-        }
-
-        await supabase.auth.updateUser({
-          data: {
-            driver_status: 'verified',
-            role: 'driver',
-            is_driver: true,
-          },
-        }).catch((e) => console.warn('Auth metadata update (non-fatal):', e));
-      }
-
-      await SafMoveAPI.updateDriverStatus(driver.id, 'approved');
-      const verifiedDriver: DriverProfile = { ...driver, status: 'approved' };
-      onEnterDashboard(verifiedDriver);
-    } catch (err) {
-      console.error('❌ Simulate approval error:', err);
-      const verifiedDriver: DriverProfile = { ...driver, status: 'approved' };
-      onEnterDashboard(verifiedDriver);
-    }
-  };
-
+  // Listen for real Admin approval updates from Supabase Realtime
   useEffect(() => {
-    timerRef.current = setInterval(() => {
-      setCountdown((prev) => {
-        if (prev <= 1) {
-          if (timerRef.current) clearInterval(timerRef.current);
-          handleSimulateApproval();
-          return 0;
+    if (!isSupabaseConfigured || !supabase || !driver.id) return;
+    const channel = supabase
+      .channel(`dr_pending_approval_${driver.id}`)
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'drivers', filter: `id=eq.${driver.id}` },
+        (payload: any) => {
+          const updated = payload.new;
+          if (!updated) return;
+          const nextStatus = (updated.status || 'pending').toLowerCase();
+          setCurrentStatus(nextStatus);
+          if (nextStatus === 'approved' || nextStatus === 'verified') {
+            setStatusMessage('Approved! Entering Driver Dashboard…');
+            onEnterDashboard({ ...driver, ...updated, status: 'approved' });
+          } else if (nextStatus === 'rejected') {
+            setStatusMessage(
+              updated.rejectionReason ||
+              updated.rejection_reason ||
+              'Application was not approved by dispatch.'
+            );
+          }
         }
-        return prev - 1;
-      });
-    }, 1000);
+      )
+      .subscribe();
 
     return () => {
-      if (timerRef.current) clearInterval(timerRef.current);
+      supabase?.removeChannel(channel);
     };
-  }, []);
+  }, [driver, onEnterDashboard]);
+
+  const handleCheckStatus = async () => {
+    if (checking) return;
+    setChecking(true);
+    setStatusMessage('');
+    try {
+      if (isSupabaseConfigured && supabase) {
+        const { data, error } = await supabase
+          .from('drivers')
+          .select('*')
+          .or(`id.eq.${driver.id},user_id.eq.${driver.id}`)
+          .order('registeredAt', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+
+        if (error) {
+          setStatusMessage(`Could not check status: ${error.message}`);
+          return;
+        }
+        if (data) {
+          const nextStatus = (data.status || 'pending').toLowerCase();
+          setCurrentStatus(nextStatus);
+          if (nextStatus === 'approved' || nextStatus === 'verified') {
+            onEnterDashboard({ ...driver, ...data, status: 'approved' });
+            return;
+          }
+          if (nextStatus === 'rejected') {
+            setStatusMessage(
+              data.rejectionReason ||
+              data.rejection_reason ||
+              'Application was not approved by dispatch.'
+            );
+            return;
+          }
+        }
+      }
+      setStatusMessage('Still pending review by the Ashaiman Admin team.');
+    } catch {
+      setStatusMessage('Network error while checking status. Please retry.');
+    } finally {
+      setChecking(false);
+    }
+  };
 
   return (
     <div
@@ -353,13 +374,13 @@ const PendingApprovalScreen: React.FC<{
         </div>
       </div>
 
-      {/* ── Action / Auto-Approval CTA ───────────────────────────────────────── */}
+      {/* ── Manual Status Check CTA (no client-side self-approval) ───────────── */}
       <div className="w-full max-w-sm space-y-3">
         <button
-          id="dr-simulate-approve-btn"
+          id="dr-check-status-btn"
           type="button"
-          disabled={approving}
-          onClick={handleSimulateApproval}
+          disabled={checking}
+          onClick={handleCheckStatus}
           className="w-full py-4 rounded-2xl font-black text-base transition-all active:scale-95 flex items-center justify-center gap-2 cursor-pointer shadow-lg disabled:opacity-75"
           style={{
             background: YELLOW,
@@ -367,28 +388,24 @@ const PendingApprovalScreen: React.FC<{
             boxShadow: '0 8px 32px rgba(250,204,21,0.45)',
           }}
         >
-          {approving ? (
+          {checking ? (
             <>
               <svg className="w-5 h-5 animate-spin" viewBox="0 0 24 24" fill="none">
                 <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" strokeOpacity="0.3" />
                 <path d="M12 2a10 10 0 0 1 10 10" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
               </svg>
-              <span>Verifying &amp; Entering Dashboard…</span>
+              <span>Checking Approval Status…</span>
             </>
           ) : (
             <>
-              <span>⚡</span>
-              <span>Simulate Admin Approval</span>
+              <span>🔄</span>
+              <span>Check Approval Status</span>
             </>
           )}
         </button>
 
-        <p className="text-xs text-white/50 font-medium">
-          {countdown > 0 ? (
-            <span>Auto-approving for testing in <strong className="text-yellow-400 font-bold">{countdown}s</strong>…</span>
-          ) : (
-            <span className="text-emerald-400 font-bold">Approved! Launching Driver Dashboard…</span>
-          )}
+        <p className={`text-xs font-medium ${currentStatus === 'rejected' ? 'text-rose-400' : 'text-white/55'}`}>
+          {statusMessage || 'Waiting for an administrator to verify your Ghana Card & license. This screen updates automatically.'}
         </p>
       </div>
 
@@ -678,7 +695,31 @@ export const DriverRegistration: React.FC<DriverRegistrationProps> = ({
       const licensePlateFormatted = step2.licensePlate.trim().toUpperCase();
       const makeModelFormatted = step2.vehicleMakeModel.trim();
       const vehicleColorFormatted = step2.vehicleColor.trim() || 'Black & Yellow';
-      const avatarUrlVal = step1.avatarUrl || undefined;
+      // Upload driver selfie to Supabase Storage ('avatars' bucket) to avoid JWT/DB base64 bloat
+      let avatarUrlVal: string | undefined = step1.avatarUrl || undefined;
+      if (avatarUrlVal && avatarUrlVal.startsWith('data:image/')) {
+        try {
+          const res = await fetch(avatarUrlVal);
+          const blob = await res.blob();
+          const ext = blob.type.split('/')[1]?.split('+')[0] || 'jpg';
+          const filePath = `drivers/${effectiveUserId}-${Date.now()}.${ext}`;
+          const { error: uploadErr } = await supabase.storage
+            .from('avatars')
+            .upload(filePath, blob, { upsert: true, contentType: blob.type || 'image/jpeg' });
+          if (!uploadErr) {
+            const { data: pub } = supabase.storage.from('avatars').getPublicUrl(filePath);
+            if (pub?.publicUrl) {
+              avatarUrlVal = pub.publicUrl;
+            }
+          } else {
+            console.warn('[DriverRegistration] Storage upload skipped:', uploadErr.message);
+            avatarUrlVal = undefined; // avoid saving huge base64 into JWT/DB
+          }
+        } catch (uploadEx) {
+          console.warn('[DriverRegistration] Storage upload error:', uploadEx);
+          avatarUrlVal = undefined;
+        }
+      }
       const driverRecordId = `drv_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
 
       // 2. Prepare payload passing the exact required fields for live Supabase drivers table

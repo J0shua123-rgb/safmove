@@ -60,20 +60,20 @@ import { DriverProfile, TripOrder, SOSAlert } from '../../types';
 
 // ─── Ashaiman hub definitions ──────────────────────────────────────────────────
 const ASHAIMAN_HUBS = [
-  { id: 'night_market',  name: 'Night Market',       lat: 5.6983, lng: -0.0305, color: '#EAB308' },
-  { id: 'tulaku',        name: 'Tulaku Junction',     lat: 5.7050, lng: -0.0210, color: '#10B981' },
-  { id: 'zenu',          name: 'Zenu',                lat: 5.6940, lng: -0.0260, color: '#6366F1' },
-  { id: 'overhead',      name: 'Ashaiman Overhead',   lat: 5.7010, lng: -0.0180, color: '#F59E0B' },
-  { id: 'official_town', name: 'Official Town',       lat: 5.6960, lng: -0.0350, color: '#EC4899' },
-  { id: 'lebanon_zone2', name: 'Lebanon Zone 2',      lat: 5.6920, lng: -0.0290, color: '#14B8A6' },
+  { id: 'night_market', name: 'Night Market', lat: 5.6983, lng: -0.0305, color: '#EAB308' },
+  { id: 'tulaku', name: 'Tulaku Junction', lat: 5.7050, lng: -0.0210, color: '#10B981' },
+  { id: 'zenu', name: 'Zenu', lat: 5.6940, lng: -0.0260, color: '#6366F1' },
+  { id: 'overhead', name: 'Ashaiman Overhead', lat: 5.7010, lng: -0.0180, color: '#F59E0B' },
+  { id: 'official_town', name: 'Official Town', lat: 5.6960, lng: -0.0350, color: '#EC4899' },
+  { id: 'lebanon_zone2', name: 'Lebanon Zone 2', lat: 5.6920, lng: -0.0290, color: '#14B8A6' },
 ];
 
 // ─── SafMove design tokens ─────────────────────────────────────────────────────
-const BG_DARK      = '#0F172A';
-const ACCENT       = '#EAB308';
-const SUCCESS      = '#10B981';
-const DANGER       = '#EF4444';
-const GLASS_BG     = 'rgba(30,41,59,0.85)';
+const BG_DARK = '#0F172A';
+const ACCENT = '#EAB308';
+const SUCCESS = '#10B981';
+const DANGER = '#EF4444';
+const GLASS_BG = 'rgba(30,41,59,0.85)';
 const GLASS_BORDER = 'rgba(148,163,184,0.12)';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -113,19 +113,19 @@ function isValidGhanaCard(card: string): boolean {
 
 function getStatusColor(status: string): string {
   const map: Record<string, string> = {
-    pending:     '#F59E0B',
-    approved:    '#10B981',
-    rejected:    '#EF4444',
-    suspended:   '#6B7280',
+    pending: '#F59E0B',
+    approved: '#10B981',
+    rejected: '#EF4444',
+    suspended: '#6B7280',
     in_progress: '#6366F1',
-    completed:   '#10B981',
-    cancelled:   '#EF4444',
-    requested:   '#F59E0B',
-    accepted:    '#3B82F6',
-    arriving:    '#8B5CF6',
-    active:      '#EF4444',
-    resolved:    '#10B981',
-    searching:   '#F59E0B',
+    completed: '#10B981',
+    cancelled: '#EF4444',
+    requested: '#F59E0B',
+    accepted: '#3B82F6',
+    arriving: '#8B5CF6',
+    active: '#EF4444',
+    resolved: '#10B981',
+    searching: '#F59E0B',
   };
   return map[status] || '#6B7280';
 }
@@ -202,6 +202,68 @@ function EmptyState({ icon: Icon, title, sub }: { icon: React.ElementType; title
   );
 }
 
+// ─── Request Timeout Guard ───────────────────────────────────────────────────
+
+function withTimeout<T>(promise: PromiseLike<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      reject(new Error(`${label} timed out after ${Math.round(ms / 1000)}s. Check network or Supabase RLS policies.`));
+    }, ms);
+    Promise.resolve(promise).then(
+      (value) => { window.clearTimeout(timer); resolve(value); },
+      (err) => { window.clearTimeout(timer); reject(err); }
+    );
+  });
+}
+
+// ─── Inline Error Banner ──────────────────────────────────────────────────────
+
+function ErrorBanner({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return (
+    <div
+      role="alert"
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 12,
+        flexWrap: 'wrap',
+        background: `${DANGER}14`,
+        border: `1px solid ${DANGER}44`,
+        borderRadius: 12,
+        padding: '12px 16px',
+        marginBottom: 18,
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, color: '#FCA5A5', fontSize: 13, fontWeight: 600, minWidth: 0, flex: 1 }}>
+        <AlertTriangle size={17} color={DANGER} style={{ flexShrink: 0 }} />
+        <span style={{ wordBreak: 'break-word' }}>{message}</span>
+      </div>
+      <button
+        type="button"
+        onClick={onRetry}
+        style={{
+          background: `${DANGER}22`,
+          border: `1px solid ${DANGER}55`,
+          borderRadius: 8,
+          padding: '6px 14px',
+          cursor: 'pointer',
+          color: '#FCA5A5',
+          fontSize: 12,
+          fontWeight: 700,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 6,
+          flexShrink: 0,
+          fontFamily: 'inherit',
+        }}
+      >
+        <RefreshCw size={13} /> Retry
+      </button>
+    </div>
+  );
+}
+
 // ─── Modal ────────────────────────────────────────────────────────────────────
 
 function Modal({ open, onClose, title, children }: { open: boolean; onClose: () => void; title: string; children: React.ReactNode }) {
@@ -247,6 +309,7 @@ function Toast({ msg, type }: { msg: string; type: 'success' | 'error' | 'info' 
 function DriverVerificationQueue({ onToast }: { onToast: (msg: string, type: 'success' | 'error' | 'info') => void }) {
   const [pendingDrivers, setPendingDrivers] = useState<DriverProfile[]>([]);
   const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [selectedDriver, setSelectedDriver] = useState<DriverProfile | null>(null);
   const [rejectingId, setRejectingId] = useState<string | null>(null);
   const [rejectionReason, setRejectionReason] = useState('');
@@ -256,20 +319,23 @@ function DriverVerificationQueue({ onToast }: { onToast: (msg: string, type: 'su
   const fetchPending = useCallback(async (showSpinner = false) => {
     if (showSpinner) setLoading(true);
     try {
+      setErrorMsg(null);
       if (isSupabaseConfigured && supabase) {
         const { data, error } = await supabase
           .from('drivers')
           .select('*')
           .eq('status', 'pending')
           .order('registeredAt', { ascending: false });
-        if (!error && data) {
-          setPendingDrivers(data as DriverProfile[]);
-          return;
-        }
+        if (error) throw error;
+        setPendingDrivers((data ?? []) as DriverProfile[]);
+        return;
       }
       // Offline fallback
       const all = await SafMoveAPI.getDrivers();
       setPendingDrivers(all.filter((d: DriverProfile) => d.status === 'pending'));
+    } catch (err: any) {
+      console.error('DriverVerificationQueue fetch error:', err);
+      setErrorMsg(`Could not load pending driver applications: ${err?.message || 'Network or permission error.'}`);
     } finally {
       setLoading(false);
     }
@@ -327,7 +393,7 @@ function DriverVerificationQueue({ onToast }: { onToast: (msg: string, type: 'su
           .eq('id', driver.id);
         if (error) throw error;
         // Also update local cache so offline view stays consistent
-        SafMoveAPI.updateDriverStatus(driver.id, 'rejected', rejectionReason.trim()).catch(() => {});
+        SafMoveAPI.updateDriverStatus(driver.id, 'rejected', rejectionReason.trim()).catch(() => { });
       } else {
         await SafMoveAPI.updateDriverStatus(driver.id, 'rejected', rejectionReason.trim());
       }
@@ -366,8 +432,9 @@ function DriverVerificationQueue({ onToast }: { onToast: (msg: string, type: 'su
         </div>
       </div>
 
+      {errorMsg && <ErrorBanner message={errorMsg} onRetry={() => fetchPending(true)} />}
       {loading && <div style={{ display: 'flex', justifyContent: 'center', padding: 60 }}><Spinner size={36} /></div>}
-      {!loading && filtered.length === 0 && <EmptyState icon={ClipboardList} title='No pending applications' sub='All drivers have been reviewed. New applications appear here in real-time.' />}
+      {!loading && !errorMsg && filtered.length === 0 && <EmptyState icon={ClipboardList} title='No pending applications' sub='All drivers have been reviewed. New applications appear here in real-time.' />}
 
       {!loading && filtered.length > 0 && (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(340px, 1fr))', gap: 16 }}>
@@ -492,10 +559,16 @@ function DriverVerificationQueue({ onToast }: { onToast: (msg: string, type: 'su
 // TAB 2 — Live Operations & Fleet Radar
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-function LiveOperations({ onToast }: { onToast: (msg: string, type: 'success' | 'error' | 'info') => void }) {
+function LiveOperations(_props: { onToast: (msg: string, type: 'success' | 'error' | 'info') => void }) {
+  const PAGE_SIZE = 20;
   const [drivers, setDrivers] = useState<DriverProfile[]>([]);
   const [trips, setTrips] = useState<TripOrder[]>([]);
+  const [sosAlerts, setSosAlerts] = useState<SOSAlert[]>([]);
+  const [tripPage, setTripPage] = useState(0);
+  const [tripStatusFilter, setTripStatusFilter] = useState<string>('all');
+  const [hasMoreTrips, setHasMoreTrips] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [hubStats, setHubStats] = useState<HubStats[]>(() =>
     ASHAIMAN_HUBS.map(h => ({ ...h, activeDrivers: 0, demand: 'Normal' as const, fareMultiplier: 1.0 }))
   );
@@ -519,12 +592,12 @@ function LiveOperations({ onToast }: { onToast: (msg: string, type: 'success' | 
           const dropoff = (tr.dropoffLocation?.name || '').toLowerCase();
           return pickup.includes(hubKeyword) || dropoff.includes(hubKeyword);
         });
-        const tripCount  = hubTrips.length;
+        const tripCount = hubTrips.length;
         const driverCount = hubOnlineDrivers.length;
         const demand: HubStats['demand'] =
           tripCount > 5 ? 'Surge' :
-          tripCount > 2 ? 'High' :
-          driverCount > 3 ? 'Normal' : 'Low';
+            tripCount > 2 ? 'High' :
+              driverCount > 3 ? 'Normal' : 'Low';
         return {
           ...hub,
           // Always real count — 0 if none online at this hub
@@ -538,30 +611,65 @@ function LiveOperations({ onToast }: { onToast: (msg: string, type: 'success' | 
   );
 
   const loadData = useCallback(async (isInitial = false) => {
+    if (isInitial) setInitialLoading(true);
     try {
+      setErrorMsg(null);
       let allDrivers: DriverProfile[] = [];
       let allTrips: TripOrder[] = [];
+      let allAlerts: SOSAlert[] = [];
 
       if (isSupabaseConfigured && supabase) {
-        const [drRes, trRes] = await Promise.all([
-          supabase.from('drivers').select('*'),
-          supabase.from('trips').select('*').order('createdAt', { ascending: false }).limit(200),
-        ]);
+        if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+        const from = tripPage * PAGE_SIZE;
+        const to = from + PAGE_SIZE - 1;
+        let tripQuery = supabase
+          .from('trips')
+          .select('*')
+          .order('createdAt', { ascending: false })
+          .range(from, to);
+        if (tripStatusFilter !== 'all') {
+          tripQuery = tripQuery.eq('status', tripStatusFilter);
+        }
+
+        const [drRes, trRes, sosRes] = await withTimeout(
+          Promise.all([
+            supabase.from('drivers').select('*').range(0, 199),
+            tripQuery,
+            supabase.from('sos_alerts').select('*').order('timestamp', { ascending: false }).range(0, 49),
+          ]),
+          10_000,
+          'Live operations fetch'
+        );
+        if (drRes.error) throw drRes.error;
+        if (trRes.error) throw trRes.error;
+        if (sosRes.error) throw sosRes.error;
         allDrivers = (drRes.data ?? []) as DriverProfile[];
-        allTrips   = (trRes.data ?? []) as TripOrder[];
+        allTrips = (trRes.data ?? []) as TripOrder[];
+        allAlerts = (sosRes.data ?? []) as SOSAlert[];
+        setHasMoreTrips(allTrips.length === PAGE_SIZE);
       } else {
         // Offline fallback — reads from local storage, NO random data
         allDrivers = await SafMoveAPI.getDrivers();
-        allTrips   = await SafMoveAPI.getTrips();
+        const localTrips = await SafMoveAPI.getTrips();
+        const filteredLocal = tripStatusFilter === 'all'
+          ? localTrips
+          : localTrips.filter(t => t.status === tripStatusFilter);
+        allTrips = filteredLocal.slice(tripPage * PAGE_SIZE, (tripPage + 1) * PAGE_SIZE);
+        setHasMoreTrips(filteredLocal.length > (tripPage + 1) * PAGE_SIZE);
+        allAlerts = await SafMoveAPI.getSOSAlerts();
       }
 
       setDrivers(allDrivers);
       setTrips(allTrips);
+      setSosAlerts(allAlerts);
       setHubStats(prev => computeHubStats(allDrivers, allTrips, prev));
+    } catch (err: any) {
+      console.error('LiveOperations fetch error:', err);
+      setErrorMsg(`Could not load live fleet operations: ${err?.message || 'Network or permission error.'}`);
     } finally {
-      if (isInitial) setInitialLoading(false);
+      setInitialLoading(false);
     }
-  }, [computeHubStats]);
+  }, [computeHubStats, tripPage, tripStatusFilter]);
 
   useEffect(() => {
     loadData(true); // initial load → shows spinner
@@ -574,7 +682,8 @@ function LiveOperations({ onToast }: { onToast: (msg: string, type: 'success' | 
       const ch = supabase
         .channel('admin_fleet_realtime')
         .on('postgres_changes', { event: '*', schema: 'public', table: 'drivers' }, () => loadData(false))
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'trips' },   () => loadData(false))
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'trips' }, () => loadData(false))
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'sos_alerts' }, () => loadData(false))
         .subscribe();
       return () => { clearInterval(interval); supabase?.removeChannel(ch); };
     }
@@ -585,97 +694,101 @@ function LiveOperations({ onToast }: { onToast: (msg: string, type: 'success' | 
   const loading = initialLoading;
 
   const approvedDrivers = drivers.filter(d => d.status === 'approved');
-  const onlineDrivers   = approvedDrivers.filter(d => d.isOnline);
-  const activeTrips     = trips.filter(t => t.status === 'in_progress');
-  const todayTrips      = trips.filter(t => { try { return new Date(t.createdAt).toDateString() === new Date().toDateString(); } catch { return false; } });
-  const todayRevenue    = todayTrips.reduce((s, t) => s + (t.fareGHS || 0), 0);
-  const demandColor     = (d: HubStats['demand']) => d === 'Surge' ? DANGER : d === 'High' ? ACCENT : d === 'Normal' ? SUCCESS : '#64748B';
-
-  const updateMultiplier = (hubId: string, value: number) => {
-    setHubStats(prev => prev.map(h => h.id === hubId ? { ...h, fareMultiplier: value } : h));
-    const hub = ASHAIMAN_HUBS.find(h => h.id === hubId);
-    onToast(`⚡ ${hub?.name} surge set to ${value.toFixed(1)}×`, 'info');
-  };
+  const onlineDrivers = approvedDrivers.filter(d => d.isOnline);
+  const activeTrips = trips.filter(t => t.status === 'in_progress');
+  const activeSosCount = sosAlerts.filter(a => a.status === 'active').length;
+  const demandColor = (d: HubStats['demand']) => d === 'Surge' ? DANGER : d === 'High' ? ACCENT : d === 'Normal' ? SUCCESS : '#64748B';
 
   return (
     <div style={{ paddingBottom: 32 }}>
-      <h2 style={{ color: '#F1F5F9', fontSize: 22, fontWeight: 800, margin: '0 0 20px' }}>Live Operations & Fleet Radar</h2>
-
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 14, marginBottom: 24 }}>
-        <MetricCard icon={Bike}       label='Active Trips'     value={loading ? '…' : activeTrips.length}                    sub='In progress right now'          color='#6366F1' />
-        <MetricCard icon={Activity}   label='Drivers Online'   value={loading ? '…' : onlineDrivers.length}                  sub={`of ${approvedDrivers.length} approved`} color={SUCCESS} />
-        <MetricCard icon={Users}      label='Fleet Offline'    value={loading ? '…' : approvedDrivers.length - onlineDrivers.length} sub='Approved but offline'   color='#64748B' />
-        <MetricCard icon={TrendingUp} label="Today's Revenue"  value={loading ? '…' : formatGHS(todayRevenue)}               sub={`${todayTrips.length} rides today`} color={ACCENT} />
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20, flexWrap: 'wrap', gap: 12 }}>
+        <h2 style={{ color: '#F1F5F9', fontSize: 22, fontWeight: 800, margin: 0 }}>Live Operations & Fleet Radar</h2>
+        <button onClick={() => loadData(true)} style={{ background: `${ACCENT}22`, border: `1px solid ${ACCENT}44`, borderRadius: 10, padding: '8px 14px', cursor: 'pointer', color: ACCENT, display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600, fontFamily: 'inherit' }}>
+          <RefreshCw size={14} /> Refresh
+        </button>
       </div>
 
-      {/* Hub Surge Monitor */}
+      {errorMsg && <ErrorBanner message={errorMsg} onRetry={() => loadData(true)} />}
+
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 14, marginBottom: 24 }}>
+        <MetricCard icon={Bike} label='Active Trips' value={loading ? '…' : activeTrips.length} sub='In progress right now' color='#6366F1' />
+        <MetricCard icon={Activity} label='Drivers Online' value={loading ? '…' : onlineDrivers.length} sub={`of ${approvedDrivers.length} approved`} color={SUCCESS} />
+        <MetricCard icon={Users} label='Fleet Offline' value={loading ? '…' : approvedDrivers.length - onlineDrivers.length} sub='Approved but offline' color='#64748B' />
+        <MetricCard icon={AlertTriangle} label='Active SOS' value={loading ? '…' : activeSosCount} sub={activeSosCount > 0 ? 'Immediate attention needed' : 'All clear'} color={activeSosCount > 0 ? DANGER : SUCCESS} />
+      </div>
+
+      {/* Hub Demand Monitor (fare-free phase) */}
       <GlassCard style={{ padding: 24, marginBottom: 24 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 18 }}>
           <Navigation size={18} color={ACCENT} />
-          <h3 style={{ color: '#F1F5F9', fontSize: 16, fontWeight: 800, margin: 0 }}>Ashaiman Station Surge & Demand Monitor</h3>
+          <h3 style={{ color: '#F1F5F9', fontSize: 16, fontWeight: 800, margin: 0 }}>Ashaiman Station Demand Monitor</h3>
         </div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 14 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 14 }}>
           {hubStats.map(hub => (
             <div key={hub.id} style={{ background: 'rgba(15,23,42,0.6)', borderRadius: 12, padding: '14px 16px', border: `1px solid ${hub.color}33` }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <div style={{ width: 10, height: 10, borderRadius: '50%', background: hub.color, boxShadow: `0 0 8px ${hub.color}` }} />
                   <span style={{ color: '#F1F5F9', fontWeight: 700, fontSize: 14 }}>{hub.name}</span>
                 </div>
                 <span style={{ background: `${demandColor(hub.demand)}22`, color: demandColor(hub.demand), border: `1px solid ${demandColor(hub.demand)}44`, borderRadius: 6, padding: '2px 8px', fontSize: 11, fontWeight: 700 }}>{hub.demand}</span>
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10, fontSize: 12, color: '#94A3B8' }}>
-                <span>{hub.activeDrivers} drivers online</span>
-                <span style={{ color: hub.fareMultiplier > 1 ? ACCENT : '#64748B', fontWeight: 700 }}>{hub.fareMultiplier.toFixed(1)}× fare</span>
-              </div>
-              <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: '#64748B', marginBottom: 4 }}>
-                  <span>Fare Multiplier</span>
-                  <span style={{ color: ACCENT, fontWeight: 700 }}>{hub.fareMultiplier.toFixed(1)}×</span>
-                </div>
-                <input type='range' min='1.0' max='1.5' step='0.1' value={hub.fareMultiplier} onChange={e => updateMultiplier(hub.id, parseFloat(e.target.value))} style={{ width: '100%', accentColor: ACCENT, cursor: 'pointer' }} />
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10, color: '#475569', marginTop: 2 }}>
-                  <span>1.0× Normal</span><span>1.5× Surge</span>
-                </div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12, color: '#94A3B8' }}>
+                <span>{hub.activeDrivers} driver{hub.activeDrivers === 1 ? '' : 's'} online</span>
+                <span style={{ color: hub.activeDrivers > 0 ? SUCCESS : '#64748B', fontWeight: 700 }}>
+                  {hub.activeDrivers > 0 ? 'Active' : 'Standby'}
+                </span>
               </div>
             </div>
           ))}
         </div>
       </GlassCard>
 
-      {/* Active Trip Feed */}
+      {/* Active Trip Feed (paginated + status filter) */}
       <GlassCard style={{ padding: 24 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16, flexWrap: 'wrap' }}>
           <CircleDot size={18} color={SUCCESS} />
           <h3 style={{ color: '#F1F5F9', fontSize: 16, fontWeight: 800, margin: 0 }}>Active Trip Feed</h3>
-          <span style={{ marginLeft: 'auto', background: `${SUCCESS}22`, color: SUCCESS, border: `1px solid ${SUCCESS}44`, borderRadius: 20, padding: '2px 10px', fontSize: 12, fontWeight: 700 }}>LIVE</span>
+          <select
+            aria-label="Filter trips by status"
+            value={tripStatusFilter}
+            onChange={(e) => { setTripPage(0); setTripStatusFilter(e.target.value); }}
+            style={{ marginLeft: 'auto', background: 'rgba(15,23,42,0.85)', border: `1px solid ${GLASS_BORDER}`, borderRadius: 8, padding: '5px 10px', color: '#F1F5F9', fontSize: 12, fontWeight: 600, fontFamily: 'inherit' }}
+          >
+            <option value='all'>All statuses</option>
+            <option value='requested'>Requested</option>
+            <option value='accepted'>Accepted</option>
+            <option value='arriving'>Arriving</option>
+            <option value='in_progress'>In Progress</option>
+            <option value='completed'>Completed</option>
+            <option value='cancelled'>Cancelled</option>
+          </select>
+          <span style={{ background: `${SUCCESS}22`, color: SUCCESS, border: `1px solid ${SUCCESS}44`, borderRadius: 20, padding: '2px 10px', fontSize: 12, fontWeight: 700 }}>LIVE</span>
         </div>
         {loading && <div style={{ display: 'flex', justifyContent: 'center', padding: 32 }}><Spinner /></div>}
-        {!loading && trips.length === 0 && <EmptyState icon={Bike} title='No trips recorded' sub='Active rides will appear here in real-time' />}
+        {!loading && !errorMsg && trips.length === 0 && <EmptyState icon={Bike} title='No trips recorded' sub='Active rides will appear here in real-time' />}
         {!loading && trips.length > 0 && (
           <div style={{ overflowX: 'auto' }}>
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
               <thead>
                 <tr style={{ borderBottom: `1px solid ${GLASS_BORDER}` }}>
-                  {['Trip ID', 'Passenger', 'Route', 'Fare', 'Payment', 'Status', 'Time'].map(h => (
+                  {['Trip ID', 'Passenger', 'Route', 'Status', 'Time'].map(h => (
                     <th key={h} style={{ color: '#64748B', fontWeight: 700, textAlign: 'left', padding: '8px 12px', fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.04em' }}>{h}</th>
                   ))}
                 </tr>
               </thead>
               <tbody>
-                {trips.slice(0, 20).map(trip => (
+                {trips.map(trip => (
                   <tr key={trip.id} style={{ borderBottom: `1px solid ${GLASS_BORDER}` }}>
                     <td style={{ padding: '10px 12px', color: ACCENT, fontWeight: 700, fontFamily: 'monospace' }}>{trip.id}</td>
                     <td style={{ padding: '10px 12px' }}>
                       <div style={{ color: '#CBD5E1', fontWeight: 600 }}>{trip.userName}</div>
                       <div style={{ fontSize: 11, color: '#64748B' }}>{trip.userPhone}</div>
                     </td>
-                    <td style={{ padding: '10px 12px', maxWidth: 200 }}>
-                      <div style={{ color: '#94A3B8', fontSize: 12, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>↑ {trip.pickupLocation?.name}</div>
-                      <div style={{ color: '#94A3B8', fontSize: 12, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>↓ {trip.dropoffLocation?.name}</div>
+                    <td style={{ padding: '10px 12px', maxWidth: 240 }}>
+                      <div style={{ color: '#94A3B8', fontSize: 12, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>↑ {trip.pickupLocation?.name || (trip.pickupLocation as any)?.address || '—'}</div>
+                      <div style={{ color: '#94A3B8', fontSize: 12, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>↓ {trip.dropoffLocation?.name || (trip.dropoffLocation as any)?.address || '—'}</div>
                     </td>
-                    <td style={{ padding: '10px 12px', color: ACCENT, fontWeight: 700 }}>GH₵{trip.fareGHS?.toFixed(0)}</td>
-                    <td style={{ padding: '10px 12px', color: '#94A3B8', fontSize: 12 }}>{trip.paymentMethod === 'momo' ? '📱 MoMo' : '💵 Cash'}</td>
                     <td style={{ padding: '10px 12px' }}><StatusBadge status={trip.status} /></td>
                     <td style={{ padding: '10px 12px', color: '#64748B', fontSize: 12 }}>{formatTime(trip.createdAt)}</td>
                   </tr>
@@ -684,6 +797,27 @@ function LiveOperations({ onToast }: { onToast: (msg: string, type: 'success' | 
             </table>
           </div>
         )}
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 14, paddingTop: 12, borderTop: `1px solid ${GLASS_BORDER}`, fontSize: 12, color: '#94A3B8' }}>
+          <span>Page {tripPage + 1}</span>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              type="button"
+              disabled={tripPage === 0 || loading}
+              onClick={() => setTripPage(p => Math.max(0, p - 1))}
+              style={{ background: 'rgba(30,41,59,0.8)', border: `1px solid ${GLASS_BORDER}`, borderRadius: 8, padding: '5px 12px', color: '#F1F5F9', cursor: tripPage === 0 ? 'not-allowed' : 'pointer', opacity: tripPage === 0 ? 0.45 : 1, fontFamily: 'inherit', fontWeight: 600 }}
+            >
+              Prev
+            </button>
+            <button
+              type="button"
+              disabled={!hasMoreTrips || loading}
+              onClick={() => setTripPage(p => p + 1)}
+              style={{ background: 'rgba(30,41,59,0.8)', border: `1px solid ${GLASS_BORDER}`, borderRadius: 8, padding: '5px 12px', color: '#F1F5F9', cursor: !hasMoreTrips ? 'not-allowed' : 'pointer', opacity: !hasMoreTrips ? 0.45 : 1, fontFamily: 'inherit', fontWeight: 600 }}
+            >
+              Next
+            </button>
+          </div>
+        </div>
       </GlassCard>
     </div>
   );
@@ -696,13 +830,30 @@ function LiveOperations({ onToast }: { onToast: (msg: string, type: 'success' | 
 function SOSControl({ onToast }: { onToast: (msg: string, type: 'success' | 'error' | 'info') => void }) {
   const [alerts, setAlerts] = useState<SOSAlert[]>([]);
   const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [processing, setProcessing] = useState<string | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
 
-  const fetchAlerts = useCallback(async () => {
-    setLoading(true);
-    try { setAlerts(await SafMoveAPI.getSOSAlerts()); }
-    finally { setLoading(false); }
+  const fetchAlerts = useCallback(async (showSpinner = true) => {
+    if (showSpinner) setLoading(true);
+    try {
+      setErrorMsg(null);
+      if (isSupabaseConfigured && supabase) {
+        const { data, error } = await supabase
+          .from('sos_alerts')
+          .select('*')
+          .order('timestamp', { ascending: false });
+        if (error) throw error;
+        setAlerts((data ?? []) as SOSAlert[]);
+        return;
+      }
+      setAlerts(await SafMoveAPI.getSOSAlerts());
+    } catch (err: any) {
+      console.error('SOSControl fetch error:', err);
+      setErrorMsg(`Could not load SOS incidents: ${err?.message || 'Network or permission error.'}`);
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   const playChime = useCallback(() => {
@@ -720,14 +871,14 @@ function SOSControl({ onToast }: { onToast: (msg: string, type: 'success' | 'err
   }, []);
 
   useEffect(() => {
-    fetchAlerts();
+    fetchAlerts(true);
     if (!isSupabaseConfigured || !supabase) {
-      const interval = setInterval(fetchAlerts, 5000);
+      const interval = setInterval(() => fetchAlerts(false), 5000);
       return () => clearInterval(interval);
     }
     const channel = supabase.channel('admin_sos_alerts')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'sos_alerts' }, (payload: any) => {
-        fetchAlerts();
+        fetchAlerts(false);
         if (payload.new?.status === 'active') playChime();
       }).subscribe();
     return () => { supabase?.removeChannel(channel); };
@@ -756,7 +907,7 @@ function SOSControl({ onToast }: { onToast: (msg: string, type: 'success' | 'err
     } catch { onToast('Failed to suspend user account.', 'error'); }
   };
 
-  const activeAlerts   = alerts.filter(a => a.status === 'active');
+  const activeAlerts = alerts.filter(a => a.status === 'active');
   const resolvedAlerts = alerts.filter(a => a.status === 'resolved');
 
   return (
@@ -770,14 +921,15 @@ function SOSControl({ onToast }: { onToast: (msg: string, type: 'success' | 'err
               : 'All clear — no active emergencies'}
           </p>
         </div>
-        <button onClick={fetchAlerts} style={{ background: `${DANGER}15`, border: `1px solid ${DANGER}44`, borderRadius: 10, padding: '8px 14px', cursor: 'pointer', color: DANGER, display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600, fontFamily: 'inherit' }}>
+        <button onClick={() => fetchAlerts(true)} style={{ background: `${DANGER}15`, border: `1px solid ${DANGER}44`, borderRadius: 10, padding: '8px 14px', cursor: 'pointer', color: DANGER, display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600, fontFamily: 'inherit' }}>
           <RefreshCw size={14} /> Refresh
         </button>
       </div>
 
+      {errorMsg && <ErrorBanner message={errorMsg} onRetry={() => fetchAlerts(true)} />}
       {loading && <div style={{ display: 'flex', justifyContent: 'center', padding: 60 }}><Spinner size={36} color={DANGER} /></div>}
 
-      {!loading && activeAlerts.length === 0 && (
+      {!loading && !errorMsg && activeAlerts.length === 0 && (
         <GlassCard style={{ padding: 32, marginBottom: 24, textAlign: 'center' }}>
           <ShieldCheck size={44} color={SUCCESS} style={{ margin: '0 auto 12px', display: 'block' }} />
           <div style={{ color: SUCCESS, fontWeight: 800, fontSize: 18, marginBottom: 4 }}>All Clear</div>
@@ -858,18 +1010,23 @@ function FinancialsLedger({ onToast }: { onToast: (msg: string, type: 'success' 
   const [trips, setTrips] = useState<TripOrder[]>([]);
   const [drivers, setDrivers] = useState<DriverProfile[]>([]);
   const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [settled, setSettled] = useState<Set<string>>(() => {
     try { const r = localStorage.getItem('safmove_settled_drivers_v1'); return r ? new Set(JSON.parse(r)) : new Set(); }
     catch { return new Set(); }
   });
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (showSpinner = true) => {
+    if (showSpinner) setLoading(true);
     try {
+      setErrorMsg(null);
       if (isSupabaseConfigured && supabase) {
         const [trRes, drRes] = await Promise.all([
           supabase.from('trips').select('*'),
           supabase.from('drivers').select('*').eq('status', 'approved'),
         ]);
+        if (trRes.error) throw trRes.error;
+        if (drRes.error) throw drRes.error;
         setTrips((trRes.data ?? []) as TripOrder[]);
         setDrivers((drRes.data ?? []) as DriverProfile[]);
       } else {
@@ -877,27 +1034,32 @@ function FinancialsLedger({ onToast }: { onToast: (msg: string, type: 'success' 
         setTrips(t);
         setDrivers(d.filter((dr: DriverProfile) => dr.status === 'approved'));
       }
-    } finally { setLoading(false); }
+    } catch (err: any) {
+      console.error('FinancialsLedger fetch error:', err);
+      setErrorMsg(`Could not load financial ledger: ${err?.message || 'Network or permission error.'}`);
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   useEffect(() => {
-    loadData();
+    loadData(true);
     if (!isSupabaseConfigured || !supabase) return;
     const ch = supabase
       .channel('admin_financials_rt')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'trips' },   loadData)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'drivers' }, loadData)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'trips' }, () => loadData(false))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'drivers' }, () => loadData(false))
       .subscribe();
     return () => { supabase?.removeChannel(ch); };
   }, [loadData]);
 
   const COMMISSION = 0.15;
-  const cashTrips    = trips.filter(t => t.paymentMethod === 'cash');
-  const momoTrips    = trips.filter(t => t.paymentMethod === 'momo');
-  const cashRevenue  = cashTrips.reduce((s, t) => s + (t.fareGHS || 0), 0);
-  const momoRevenue  = momoTrips.reduce((s, t) => s + (t.fareGHS || 0), 0);
+  const cashTrips = trips.filter(t => t.paymentMethod === 'cash');
+  const momoTrips = trips.filter(t => t.paymentMethod === 'momo');
+  const cashRevenue = cashTrips.reduce((s, t) => s + (t.fareGHS || 0), 0);
+  const momoRevenue = momoTrips.reduce((s, t) => s + (t.fareGHS || 0), 0);
   const totalRevenue = cashRevenue + momoRevenue;
-  const platformCut  = totalRevenue * COMMISSION;
+  const platformCut = totalRevenue * COMMISSION;
 
   const driverSettlements = drivers.filter(d => d.status === 'approved').map(driver => {
     const driverCashTrips = cashTrips.filter(t => t.driverId === driver.id);
@@ -920,14 +1082,21 @@ function FinancialsLedger({ onToast }: { onToast: (msg: string, type: 'success' 
 
   return (
     <div style={{ paddingBottom: 32 }}>
-      <h2 style={{ color: '#F1F5F9', fontSize: 22, fontWeight: 800, margin: '0 0 20px' }}>Financials & MoMo Reconciliation</h2>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20, flexWrap: 'wrap', gap: 12 }}>
+        <h2 style={{ color: '#F1F5F9', fontSize: 22, fontWeight: 800, margin: 0 }}>Financials & MoMo Reconciliation</h2>
+        <button onClick={() => loadData(true)} style={{ background: `${ACCENT}22`, border: `1px solid ${ACCENT}44`, borderRadius: 10, padding: '8px 14px', cursor: 'pointer', color: ACCENT, display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600, fontFamily: 'inherit' }}>
+          <RefreshCw size={14} /> Refresh
+        </button>
+      </div>
+
+      {errorMsg && <ErrorBanner message={errorMsg} onRetry={() => loadData(true)} />}
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(190px, 1fr))', gap: 14, marginBottom: 24 }}>
-        <MetricCard icon={Wallet}      label='Total Revenue'        value={formatGHS(totalRevenue)}             sub={`${trips.length} total trips`}         color={ACCENT} />
-        <MetricCard icon={DollarSign}  label='Cash Trips'           value={formatGHS(cashRevenue)}              sub={`${cashTrips.length} cash rides`}       color='#F59E0B' />
-        <MetricCard icon={CreditCard}  label='MTN MoMo / Telecel'   value={formatGHS(momoRevenue)}              sub={`${momoTrips.length} digital payments`}  color='#FACC15' />
-        <MetricCard icon={TrendingUp}  label='Platform Cut (15%)'   value={formatGHS(platformCut)}             sub='SafMove commission'                     color={SUCCESS} />
-        <MetricCard icon={Receipt}     label='Pending Settlements'  value={formatGHS(pendingSettlementsTotal)}  sub='Cash commissions owed'                  color={DANGER} />
+        <MetricCard icon={Wallet} label='Total Revenue' value={formatGHS(totalRevenue)} sub={`${trips.length} total trips`} color={ACCENT} />
+        <MetricCard icon={DollarSign} label='Cash Trips' value={formatGHS(cashRevenue)} sub={`${cashTrips.length} cash rides`} color='#F59E0B' />
+        <MetricCard icon={CreditCard} label='MTN MoMo / Telecel' value={formatGHS(momoRevenue)} sub={`${momoTrips.length} digital payments`} color='#FACC15' />
+        <MetricCard icon={TrendingUp} label='Platform Cut (15%)' value={formatGHS(platformCut)} sub='SafMove commission' color={SUCCESS} />
+        <MetricCard icon={Receipt} label='Pending Settlements' value={formatGHS(pendingSettlementsTotal)} sub='Cash commissions owed' color={DANGER} />
       </div>
 
       <GlassCard style={{ padding: 24, marginBottom: 24 }}>
@@ -961,7 +1130,7 @@ function FinancialsLedger({ onToast }: { onToast: (msg: string, type: 'success' 
         </div>
 
         {loading && <div style={{ display: 'flex', justifyContent: 'center', padding: 32 }}><Spinner /></div>}
-        {!loading && driverSettlements.length === 0 && <EmptyState icon={Wallet} title='No driver settlements' sub='Cash trip commissions will appear here as drivers complete rides' />}
+        {!loading && !errorMsg && driverSettlements.length === 0 && <EmptyState icon={Wallet} title='No driver settlements' sub='Cash trip commissions will appear here as drivers complete rides' />}
 
         {!loading && driverSettlements.length > 0 && (
           <div style={{ overflowX: 'auto' }}>
@@ -1021,6 +1190,7 @@ function FinancialsLedger({ onToast }: { onToast: (msg: string, type: 'success' 
 function UserDriverDirectory({ onToast }: { onToast: (msg: string, type: 'success' | 'error' | 'info') => void }) {
   const [drivers, setDrivers] = useState<DriverProfile[]>([]);
   const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'approved' | 'pending' | 'rejected' | 'suspended'>('all');
   const [suspending, setSuspending] = useState<string | null>(null);
@@ -1028,16 +1198,21 @@ function UserDriverDirectory({ onToast }: { onToast: (msg: string, type: 'succes
   const loadDrivers = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
+      setErrorMsg(null);
       if (isSupabaseConfigured && supabase) {
         const { data, error } = await supabase.from('drivers').select('*').order('registeredAt', { ascending: false });
-        if (!error && data) {
-          setDrivers(data as DriverProfile[]);
-          return;
-        }
+        if (error) throw error;
+        setDrivers((data ?? []) as DriverProfile[]);
+        return;
       }
       // Offline fallback
       setDrivers(await SafMoveAPI.getDrivers());
-    } finally { setLoading(false); }
+    } catch (err: any) {
+      console.error('UserDriverDirectory fetch error:', err);
+      setErrorMsg(`Could not load driver directory: ${err?.message || 'Network or permission error.'}`);
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   useEffect(() => {
@@ -1060,7 +1235,7 @@ function UserDriverDirectory({ onToast }: { onToast: (msg: string, type: 'succes
           .eq('id', driver.id);
         if (error) throw error;
         // Sync local cache too
-        SafMoveAPI.updateDriverStatus(driver.id, 'suspended', 'Suspended by admin').catch(() => {});
+        SafMoveAPI.updateDriverStatus(driver.id, 'suspended', 'Suspended by admin').catch(() => { });
       } else {
         await SafMoveAPI.updateDriverStatus(driver.id, 'suspended', 'Suspended by admin');
       }
@@ -1092,11 +1267,18 @@ function UserDriverDirectory({ onToast }: { onToast: (msg: string, type: 'succes
           <h2 style={{ color: '#F1F5F9', fontSize: 22, fontWeight: 800, margin: 0 }}>User & Driver Directory</h2>
           <p style={{ color: '#64748B', fontSize: 13, margin: '4px 0 0' }}>{drivers.length} registered drivers in the Ashaiman network</p>
         </div>
-        <div style={{ position: 'relative' }}>
-          <Search size={14} color='#64748B' style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }} />
-          <input value={search} onChange={e => setSearch(e.target.value)} placeholder='Search by name, phone, plate…' style={{ background: 'rgba(30,41,59,0.8)', border: `1px solid ${GLASS_BORDER}`, borderRadius: 10, padding: '8px 12px 8px 34px', color: '#F1F5F9', fontSize: 13, outline: 'none', width: 240 }} />
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+          <div style={{ position: 'relative' }}>
+            <Search size={14} color='#64748B' style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }} />
+            <input value={search} onChange={e => setSearch(e.target.value)} placeholder='Search by name, phone, plate…' style={{ background: 'rgba(30,41,59,0.8)', border: `1px solid ${GLASS_BORDER}`, borderRadius: 10, padding: '8px 12px 8px 34px', color: '#F1F5F9', fontSize: 13, outline: 'none', width: 240 }} />
+          </div>
+          <button onClick={() => loadDrivers(false)} style={{ background: `${ACCENT}22`, border: `1px solid ${ACCENT}44`, borderRadius: 10, padding: '8px 14px', cursor: 'pointer', color: ACCENT, display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600, fontFamily: 'inherit' }}>
+            <RefreshCw size={14} /> Refresh
+          </button>
         </div>
       </div>
+
+      {errorMsg && <ErrorBanner message={errorMsg} onRetry={() => loadDrivers(false)} />}
 
       <div style={{ display: 'flex', gap: 8, marginBottom: 20, flexWrap: 'wrap' }}>
         {(['all', 'approved', 'pending', 'rejected', 'suspended'] as const).map(s => (
@@ -1108,7 +1290,7 @@ function UserDriverDirectory({ onToast }: { onToast: (msg: string, type: 'succes
       </div>
 
       {loading && <div style={{ display: 'flex', justifyContent: 'center', padding: 60 }}><Spinner size={36} /></div>}
-      {!loading && filtered.length === 0 && <EmptyState icon={Users} title='No drivers found' sub='Try adjusting your search or filter' />}
+      {!loading && !errorMsg && filtered.length === 0 && <EmptyState icon={Users} title='No drivers found' sub='Try adjusting your search or filter' />}
 
       {!loading && filtered.length > 0 && (
         <GlassCard>
@@ -1186,6 +1368,28 @@ function UserDriverDirectory({ onToast }: { onToast: (msg: string, type: 'succes
 // AUTH GUARD — checks public.profiles → is_admin
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
+function FinancialsComingSoon() {
+  return (
+    <div style={{ paddingBottom: 32 }}>
+      <h2 style={{ color: '#F1F5F9', fontSize: 22, fontWeight: 800, margin: '0 0 20px' }}>Financials & MoMo</h2>
+      <GlassCard style={{ padding: '56px 28px', textAlign: 'center', maxWidth: 560 }}>
+        <div style={{ width: 64, height: 64, borderRadius: 18, background: `${ACCENT}18`, border: `1px solid ${ACCENT}44`, display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 18px' }}>
+          <DollarSign size={28} color={ACCENT} />
+        </div>
+        <div style={{ display: 'inline-block', background: `${ACCENT}20`, color: ACCENT, border: `1px solid ${ACCENT}44`, borderRadius: 20, padding: '3px 12px', fontSize: 11, fontWeight: 800, letterSpacing: '0.06em', textTransform: 'uppercase', marginBottom: 12 }}>
+          Coming Soon
+        </div>
+        <h3 style={{ color: '#F1F5F9', fontSize: 20, fontWeight: 800, margin: '0 0 8px' }}>
+          Fare & MoMo Settlement Tools Are Paused
+        </h3>
+        <p style={{ color: '#94A3B8', fontSize: 14, lineHeight: 1.6, margin: 0 }}>
+          SafMove is currently operating in its fare-free pilot phase focused on verified rider onboarding, live GPS dispatch, and SOS safety oversight across Ashaiman.
+        </p>
+      </GlassCard>
+    </div>
+  );
+}
+
 async function checkIsAdmin(): Promise<boolean> {
   if (!isSupabaseConfigured || !supabase) return false;
   try {
@@ -1214,8 +1418,10 @@ export const AdminPortal: React.FC<AdminPortalPageProps> = ({ onBackToHome }) =>
   type AuthState = 'checking' | 'passcode_required' | 'authenticated';
 
   const [authState, setAuthState] = useState<AuthState>('checking');
-  const [passcode, setPasscode] = useState('');
-  const [passcodeError, setPasscodeError] = useState(false);
+  const [adminEmail, setAdminEmail] = useState('');
+  const [adminPassword, setAdminPassword] = useState('');
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
   const [activeTab, setActiveTab] = useState<AdminTab>('verifications');
   const [clock, setClock] = useState(new Date());
   const [pendingCount, setPendingCount] = useState(0);
@@ -1228,14 +1434,14 @@ export const AdminPortal: React.FC<AdminPortalPageProps> = ({ onBackToHome }) =>
     setTimeout(() => setToast(null), 3500);
   }, []);
 
-  // Auth check
+  // Real Supabase Auth + profiles.is_admin guard (no hardcoded passcodes)
   useEffect(() => {
-    const sessionAuth = sessionStorage.getItem('safmove_admin_page_auth') === 'true';
-    if (sessionAuth) { setAuthState('authenticated'); return; }
+    let cancelled = false;
     checkIsAdmin().then(isAdmin => {
-      if (isAdmin) { sessionStorage.setItem('safmove_admin_page_auth', 'true'); setAuthState('authenticated'); }
-      else { setAuthState('passcode_required'); }
+      if (cancelled) return;
+      setAuthState(isAdmin ? 'authenticated' : 'passcode_required');
     });
+    return () => { cancelled = true; };
   }, []);
 
   // Live clock
@@ -1262,19 +1468,52 @@ export const AdminPortal: React.FC<AdminPortalPageProps> = ({ onBackToHome }) =>
     return () => clearInterval(interval);
   }, [authState]);
 
-  const VALID_PASSCODES = ['safmove2026', '1957', 'admin', '2024'];
-
-  const handlePasscodeLogin = (e: React.FormEvent) => {
+  const handleAdminLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    const clean = passcode.trim();
-    let stored = '';
-    try { stored = localStorage.getItem('safmove_admin_master_passcode') || ''; } catch { /* no-op */ }
-    const valid = (stored && clean === stored) || VALID_PASSCODES.includes(clean);
-    if (valid) { setAuthState('authenticated'); sessionStorage.setItem('safmove_admin_page_auth', 'true'); setPasscodeError(false); }
-    else { setPasscodeError(true); setTimeout(() => setPasscodeError(false), 2500); }
+    if (!isSupabaseConfigured || !supabase) {
+      setAuthError('Supabase is not configured. Check your .env file.');
+      return;
+    }
+    const email = adminEmail.trim();
+    if (!email || !adminPassword) {
+      setAuthError('Enter both admin email and password.');
+      return;
+    }
+    setSigningIn(true);
+    setAuthError(null);
+    try {
+      const { error } = await withTimeout(
+        supabase.auth.signInWithPassword({ email, password: adminPassword }),
+        10_000,
+        'Admin sign-in'
+      );
+      if (error) throw error;
+
+      const isAdmin = await checkIsAdmin();
+      if (!isAdmin) {
+        await supabase.auth.signOut().catch(() => {});
+        setAuthError('This account does not have admin privileges (profiles.is_admin must be TRUE).');
+        return;
+      }
+
+      setAuthState('authenticated');
+      setAdminPassword('');
+    } catch (err: any) {
+      setAuthError(err?.message || 'Sign-in failed. Verify credentials and network.');
+    } finally {
+      setSigningIn(false);
+    }
   };
 
-  const handleLogout = () => { sessionStorage.removeItem('safmove_admin_page_auth'); setAuthState('passcode_required'); setPasscode(''); };
+  const handleLogout = async () => {
+    if (supabase) {
+      await supabase.auth.signOut().catch(() => {});
+    }
+    sessionStorage.removeItem('safmove_admin_page_auth');
+    setAuthState('passcode_required');
+    setAdminPassword('');
+    setAuthError(null);
+  };
 
   // Global CSS
   const globalCSS = `
@@ -1302,36 +1541,70 @@ export const AdminPortal: React.FC<AdminPortalPageProps> = ({ onBackToHome }) =>
     );
   }
 
-  // Login screen
+  // Login screen (real Supabase Auth gated by profiles.is_admin = TRUE)
   if (authState === 'passcode_required') {
     return (
       <div style={{ minHeight: '100vh', background: `linear-gradient(160deg, #020617 0%, ${BG_DARK} 50%, #020617 100%)`, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16, fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
         <style>{globalCSS}</style>
-        <GlassCard style={{ width: '100%', maxWidth: 400, padding: 36, textAlign: 'center' }}>
+        <GlassCard style={{ width: '100%', maxWidth: 420, padding: 36, textAlign: 'center' }}>
           <div style={{ width: 64, height: 64, borderRadius: 18, background: `${ACCENT}22`, border: `2px solid ${ACCENT}55`, display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 20px' }}>
             <Lock size={28} color={ACCENT} />
           </div>
           <div style={{ color: ACCENT, fontWeight: 900, fontSize: 22, marginBottom: 4 }}>SafMove Dispatch</div>
-          <div style={{ color: '#64748B', fontSize: 13, marginBottom: 28 }}>Ashaiman Operations Admin Portal</div>
-          <form onSubmit={handlePasscodeLogin} style={{ textAlign: 'left' }}>
-            <label style={{ display: 'block', color: '#94A3B8', fontSize: 12, fontWeight: 700, marginBottom: 6, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Admin Master Passcode</label>
-            <input type='password' value={passcode} onChange={e => setPasscode(e.target.value)} placeholder='Enter passcode…' autoFocus style={{ width: '100%', boxSizing: 'border-box', background: 'rgba(15,23,42,0.8)', border: `1px solid ${passcodeError ? DANGER : GLASS_BORDER}`, borderRadius: 12, padding: '12px 16px', color: '#F1F5F9', fontSize: 14, outline: 'none', fontFamily: 'inherit', letterSpacing: '0.1em', transition: 'border-color 0.2s' }} />
-            {passcodeError && <div style={{ marginTop: 8, color: DANGER, fontSize: 13, fontWeight: 600, background: `${DANGER}10`, padding: '8px 12px', borderRadius: 8, border: `1px solid ${DANGER}33` }}>Invalid credentials. Access denied.</div>}
-            <button type='submit' style={{ width: '100%', marginTop: 16, background: ACCENT, border: 'none', borderRadius: 12, padding: '13px', cursor: 'pointer', color: '#0F172A', fontWeight: 900, fontSize: 15, fontFamily: 'inherit' }}>Access Admin Portal</button>
+          <div style={{ color: '#64748B', fontSize: 13, marginBottom: 24 }}>Ashaiman Operations Admin Sign-In</div>
+          <form onSubmit={handleAdminLogin} style={{ textAlign: 'left', display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div>
+              <label style={{ display: 'block', color: '#94A3B8', fontSize: 12, fontWeight: 700, marginBottom: 6, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Admin Email</label>
+              <input
+                type='email'
+                value={adminEmail}
+                onChange={e => setAdminEmail(e.target.value)}
+                placeholder='admin@safmove.gh'
+                autoFocus
+                required
+                style={{ width: '100%', boxSizing: 'border-box', background: 'rgba(15,23,42,0.8)', border: `1px solid ${GLASS_BORDER}`, borderRadius: 12, padding: '12px 16px', color: '#F1F5F9', fontSize: 14, outline: 'none', fontFamily: 'inherit' }}
+              />
+            </div>
+            <div>
+              <label style={{ display: 'block', color: '#94A3B8', fontSize: 12, fontWeight: 700, marginBottom: 6, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Password</label>
+              <input
+                type='password'
+                value={adminPassword}
+                onChange={e => setAdminPassword(e.target.value)}
+                placeholder='Enter password…'
+                required
+                style={{ width: '100%', boxSizing: 'border-box', background: 'rgba(15,23,42,0.8)', border: `1px solid ${authError ? DANGER : GLASS_BORDER}`, borderRadius: 12, padding: '12px 16px', color: '#F1F5F9', fontSize: 14, outline: 'none', fontFamily: 'inherit' }}
+              />
+            </div>
+            {authError && (
+              <div style={{ color: '#FCA5A5', fontSize: 12, fontWeight: 600, background: `${DANGER}14`, padding: '10px 12px', borderRadius: 8, border: `1px solid ${DANGER}44`, lineHeight: 1.4 }}>
+                {authError}
+              </div>
+            )}
+            <button
+              type='submit'
+              disabled={signingIn}
+              style={{ width: '100%', marginTop: 4, background: ACCENT, border: 'none', borderRadius: 12, padding: '13px', cursor: signingIn ? 'not-allowed' : 'pointer', color: '#0F172A', fontWeight: 900, fontSize: 15, fontFamily: 'inherit', opacity: signingIn ? 0.7 : 1 }}
+            >
+              {signingIn ? 'Verifying Admin…' : 'Sign In to Admin Portal'}
+            </button>
           </form>
-          {onBackToHome && <button onClick={onBackToHome} style={{ marginTop: 16, background: 'none', border: 'none', cursor: 'pointer', color: '#64748B', fontSize: 13, fontWeight: 600, fontFamily: 'inherit' }}>← Back to SafMove</button>}
+          <p style={{ marginTop: 14, color: '#475569', fontSize: 11, lineHeight: 1.4 }}>
+            Requires a Supabase Auth account with <code style={{ color: '#94A3B8' }}>profiles.is_admin = true</code>.
+          </p>
+          {onBackToHome && <button onClick={onBackToHome} style={{ marginTop: 10, background: 'none', border: 'none', cursor: 'pointer', color: '#64748B', fontSize: 13, fontWeight: 600, fontFamily: 'inherit' }}>← Back to SafMove</button>}
         </GlassCard>
       </div>
     );
   }
 
   // Tab config
-  const TABS: { id: AdminTab; label: string; icon: React.ElementType; badge?: number }[] = [
-    { id: 'verifications', label: 'Driver Verification',     icon: ClipboardList, badge: pendingCount },
-    { id: 'fleet',         label: 'Live Operations',         icon: Bike },
-    { id: 'safety',        label: 'SOS & Incidents',         icon: AlertTriangle, badge: sosCount },
-    { id: 'financials',    label: 'Financials & MoMo',       icon: DollarSign },
-    { id: 'directory',     label: 'User & Driver Directory', icon: Users },
+  const TABS: { id: AdminTab; label: string; icon: React.ElementType; badge?: number; tag?: string }[] = [
+    { id: 'verifications', label: 'Driver Verification', icon: ClipboardList, badge: pendingCount },
+    { id: 'fleet', label: 'Live Operations', icon: Bike },
+    { id: 'safety', label: 'SOS & Incidents', icon: AlertTriangle, badge: sosCount },
+    { id: 'financials', label: 'Financials & MoMo', icon: DollarSign, tag: 'Soon' },
+    { id: 'directory', label: 'User & Driver Directory', icon: Users },
   ];
 
   const currentTabLabel = TABS.find(t => t.id === activeTab)?.label || 'Admin Portal';
@@ -1413,10 +1686,10 @@ export const AdminPortal: React.FC<AdminPortalPageProps> = ({ onBackToHome }) =>
           </div>
 
           {activeTab === 'verifications' && <DriverVerificationQueue onToast={showToast} />}
-          {activeTab === 'fleet'         && <LiveOperations onToast={showToast} />}
-          {activeTab === 'safety'        && <SOSControl onToast={showToast} />}
-          {activeTab === 'financials'    && <FinancialsLedger onToast={showToast} />}
-          {activeTab === 'directory'     && <UserDriverDirectory onToast={showToast} />}
+          {activeTab === 'fleet' && <LiveOperations onToast={showToast} />}
+          {activeTab === 'safety' && <SOSControl onToast={showToast} />}
+          {activeTab === 'financials' && <FinancialsComingSoon />}
+          {activeTab === 'directory' && <UserDriverDirectory onToast={showToast} />}
         </main>
       </div>
 

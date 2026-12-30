@@ -55,7 +55,9 @@ export const DriverPendingScreen: React.FC<DriverPendingScreenProps> = ({
               });
             }, 1200);
           } else if (updated.status === 'rejected') {
-            setRejectionReason(updated.rejectionReason || 'Application rejected by admin dispatch.');
+            setRejectionReason(
+              updated.rejectionReason ?? updated.rejection_reason ?? 'Application rejected by admin dispatch.'
+            );
           }
         }
       )
@@ -89,7 +91,7 @@ export const DriverPendingScreen: React.FC<DriverPendingScreenProps> = ({
           setStatusMessage('Network check failed. Please try again.');
         } else if (data) {
           setCurrentStatus(data.status);
-          setRejectionReason(data.rejectionReason);
+          setRejectionReason(data.rejectionReason ?? data.rejection_reason);
 
           if (data.status === 'approved' || data.status === 'verified') {
             setStatusMessage('✅ Approved! Unlocking your Driver Dashboard…');

@@ -6,6 +6,12 @@ export type RoleOption = 'passenger' | 'driver';
 interface RoleSelectionProps {
   /** Called when user taps Continue — routes to the appropriate portal */
   onSelectRole: (role: RoleOption) => void;
+  /** Optional modal presentation when triggered over the live map */
+  isModal?: boolean;
+  /** Optional close handler for modal presentation */
+  onClose?: () => void;
+  /** Optional contextual message (e.g. pending ride draft summary) */
+  promptMessage?: string;
 }
 
 // ─── Card data ──────────────────────────────────────────────────────────────────
@@ -39,37 +45,67 @@ const CARDS: {
 ];
 
 // ─── Component ──────────────────────────────────────────────────────────────────
-export const RoleSelection: React.FC<RoleSelectionProps> = ({ onSelectRole }) => {
+export const RoleSelection: React.FC<RoleSelectionProps> = ({
+  onSelectRole,
+  isModal = false,
+  onClose,
+  promptMessage,
+}) => {
   const [selected, setSelected] = useState<RoleOption | null>(null);
   const [exiting, setExiting] = useState(false);
 
   const handleContinue = () => {
     if (!selected) return;
     setExiting(true);
-    setTimeout(() => onSelectRole(selected), 380);
+    setTimeout(() => onSelectRole(selected), isModal ? 180 : 380);
   };
 
   return (
     <div
       id="role-selection-screen"
-      className="min-h-screen flex flex-col select-none"
+      className={
+        isModal
+          ? 'fixed inset-0 z-[3000] flex items-center justify-center p-4 overflow-y-auto select-none'
+          : 'min-h-screen flex flex-col select-none'
+      }
       style={{
         fontFamily: "'Plus Jakarta Sans', 'Inter', sans-serif",
-        background: 'linear-gradient(160deg, #0a0e1a 0%, #111827 55%, #0f172a 100%)',
+        background: isModal
+          ? 'rgba(2, 6, 23, 0.82)'
+          : 'linear-gradient(160deg, #0a0e1a 0%, #111827 55%, #0f172a 100%)',
+        backdropFilter: isModal ? 'blur(10px)' : undefined,
+        WebkitBackdropFilter: isModal ? 'blur(10px)' : undefined,
         opacity: exiting ? 0 : 1,
-        transform: exiting ? 'translateY(-24px)' : 'translateY(0)',
-        transition: exiting ? 'opacity 0.38s ease, transform 0.38s ease' : 'none',
+        transform: exiting ? 'translateY(-16px)' : 'translateY(0)',
+        transition: exiting ? 'opacity 0.28s ease, transform 0.28s ease' : 'none',
       }}
+      onClick={isModal ? onClose : undefined}
     >
       {/* ── Responsive desktop container ──────────────────────────────────── */}
-      <div className="max-w-4xl mx-auto w-full min-h-screen md:min-h-0 md:h-screen p-6 flex flex-col justify-between items-center">
+      <div
+        className={
+          isModal
+            ? 'max-w-2xl w-full rounded-3xl p-5 sm:p-7 flex flex-col justify-between items-center relative my-auto'
+            : 'max-w-4xl mx-auto w-full min-h-screen md:min-h-0 md:h-screen p-6 flex flex-col justify-between items-center'
+        }
+        style={
+          isModal
+            ? {
+                background: 'linear-gradient(160deg, #0f172a 0%, #111827 60%, #0a0e1a 100%)',
+                border: '1px solid rgba(255,255,255,0.12)',
+                boxShadow: '0 24px 80px rgba(0,0,0,0.65)',
+              }
+            : undefined
+        }
+        onClick={isModal ? (e) => e.stopPropagation() : undefined}
+      >
       {/* ── Header ────────────────────────────────────────────────────────── */}
       <div
-        className="w-full pt-4 md:pt-6 pb-4"
+        className={isModal ? 'w-full pb-4' : 'w-full pt-4 md:pt-6 pb-4'}
         style={{ animation: 'rs-fade-down 0.5s ease both' }}
       >
-        {/* Back chevron / brand pill */}
-        <div className="flex items-center gap-2 mb-8">
+        {/* Back chevron / brand pill + optional modal close */}
+        <div className={isModal ? 'flex items-center justify-between gap-2 mb-4' : 'flex items-center gap-2 mb-8'}>
           <span
             className="text-[11px] font-black tracking-[0.18em] uppercase px-3 py-1 rounded-full"
             style={{
@@ -80,18 +116,41 @@ export const RoleSelection: React.FC<RoleSelectionProps> = ({ onSelectRole }) =>
           >
             SafMove
           </span>
+          {isModal && onClose && (
+            <button
+              type="button"
+              id="role-modal-close-btn"
+              onClick={onClose}
+              aria-label="Close role selection"
+              className="w-9 h-9 rounded-xl flex items-center justify-center transition-colors hover:bg-white/10"
+              style={{ color: 'rgba(255,255,255,0.65)', border: '1px solid rgba(255,255,255,0.10)' }}
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" className="w-4 h-4">
+                <path d="M18 6 6 18M6 6l12 12" />
+              </svg>
+            </button>
+          )}
         </div>
 
         <h1
-          className="text-3xl font-black text-white leading-tight"
+          className={isModal ? 'text-2xl sm:text-3xl font-black text-white leading-tight' : 'text-3xl font-black text-white leading-tight'}
           style={{ letterSpacing: '-0.03em', textShadow: '0 2px 18px rgba(0,0,0,0.5)' }}
         >
-          How are you moving
-          <br />
-          <span style={{ color: '#FACC15' }}>today?</span>
+          {isModal ? (
+            <>
+              Join or sign in to{' '}
+              <span style={{ color: '#FACC15' }}>continue</span>
+            </>
+          ) : (
+            <>
+              How are you moving
+              <br />
+              <span style={{ color: '#FACC15' }}>today?</span>
+            </>
+          )}
         </h1>
-        <p className="mt-3 text-sm font-medium text-white/50">
-          Select your role to continue across Accra
+        <p className="mt-2 text-sm font-medium text-white/55">
+          {promptMessage || 'Select your role to continue across Accra & Ashaiman'}
         </p>
       </div>
 

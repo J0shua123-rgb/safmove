@@ -17,8 +17,8 @@ export default defineConfig(() => {
           name: 'SafMove - Accra Motorcycle & Delivery',
           short_name: 'SafMove',
           description: 'Fast, highly secure motorcycle transport and express delivery in Accra, Ghana.',
-          theme_color: '#059669',
-          background_color: '#ffffff',
+          theme_color: '#0B0F1A',
+          background_color: '#0B0F1A',
           display: 'standalone',
           start_url: '/',
           scope: '/',
@@ -54,7 +54,8 @@ export default defineConfig(() => {
           globPatterns: ['**/*.{js,css,html,ico,png,svg}'],
         },
         devOptions: {
-          enabled: true,
+          // Disable SW in dev so localhost:3000 refreshes never stall on cached dev-dist bundles
+          enabled: false,
           type: 'module',
         },
       }),
