@@ -363,7 +363,7 @@ function DriverVerificationQueue({ onToast }: { onToast: (msg: string, type: 'su
       if (isSupabaseConfigured && supabase) {
         const { error } = await supabase
           .from('drivers')
-          .update({ status: 'approved', verified_at: new Date().toISOString() })
+          .update({ status: 'approved' })
           .eq('id', driver.id);
         if (error) throw error;
       } else {
@@ -1187,43 +1187,74 @@ function FinancialsLedger({ onToast }: { onToast: (msg: string, type: 'success' 
 // TAB 5 — User & Driver Directory
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
+interface DirectoryPassenger {
+  id: string;
+  full_name?: string | null;
+  username?: string | null;
+  phone_number?: string | null;
+  phone?: string | null;
+  email?: string | null;
+  avatar_url?: string | null;
+  role?: string | null;
+  is_admin?: boolean | null;
+  created_at?: string | null;
+}
+
 function UserDriverDirectory({ onToast }: { onToast: (msg: string, type: 'success' | 'error' | 'info') => void }) {
+  const [directoryView, setDirectoryView] = useState<'drivers' | 'passengers'>('drivers');
   const [drivers, setDrivers] = useState<DriverProfile[]>([]);
+  const [passengers, setPassengers] = useState<DirectoryPassenger[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'approved' | 'pending' | 'rejected' | 'suspended'>('all');
   const [suspending, setSuspending] = useState<string | null>(null);
 
-  const loadDrivers = useCallback(async (silent = false) => {
+  const loadDirectory = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
       setErrorMsg(null);
       if (isSupabaseConfigured && supabase) {
-        const { data, error } = await supabase.from('drivers').select('*').order('registeredAt', { ascending: false });
-        if (error) throw error;
-        setDrivers((data ?? []) as DriverProfile[]);
+        const [drRes, paxRes] = await withTimeout(
+          Promise.all([
+            supabase.from('drivers').select('*').order('registeredAt', { ascending: false }).range(0, 199),
+            supabase.from('profiles').select('*').order('created_at', { ascending: false }).range(0, 199),
+          ]),
+          10_000,
+          'Directory fetch'
+        );
+        if (drRes.error) throw drRes.error;
+        setDrivers((drRes.data ?? []) as DriverProfile[]);
+        if (!paxRes.error && paxRes.data) {
+          setPassengers(
+            (paxRes.data as DirectoryPassenger[]).filter(p => p.is_admin !== true)
+          );
+        } else if (paxRes.error) {
+          console.warn('[AdminPortal] Passengers fetch warning:', paxRes.error.message);
+        }
         return;
       }
       // Offline fallback
       setDrivers(await SafMoveAPI.getDrivers());
+      setPassengers([]);
     } catch (err: any) {
       console.error('UserDriverDirectory fetch error:', err);
-      setErrorMsg(`Could not load driver directory: ${err?.message || 'Network or permission error.'}`);
+      setErrorMsg(`Could not load directory: ${err?.message || 'Network or permission error.'}`);
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    loadDrivers(false); // show spinner on first load
+    loadDirectory(false); // show spinner on first load
     if (!isSupabaseConfigured || !supabase) return;
     const channel = supabase
-      .channel('admin_directory_v2')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'drivers' }, () => loadDrivers(true))
+      .channel('admin_directory_v3')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'drivers' }, () => loadDirectory(true))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, () => loadDirectory(true))
       .subscribe();
     return () => { supabase?.removeChannel(channel); };
-  }, [loadDrivers]);
+  }, [loadDirectory]);
 
   const handleSuspend = async (driver: DriverProfile) => {
     setSuspending(driver.id);
@@ -1240,7 +1271,7 @@ function UserDriverDirectory({ onToast }: { onToast: (msg: string, type: 'succes
         await SafMoveAPI.updateDriverStatus(driver.id, 'suspended', 'Suspended by admin');
       }
       onToast(`⛔ ${driver.fullName} has been suspended`, 'info');
-      await loadDrivers(true);
+      await loadDirectory(true);
     } catch (err: any) {
       onToast(`Failed to suspend driver: ${err?.message ?? 'unknown error'}`, 'error');
     } finally { setSuspending(null); }
@@ -1250,6 +1281,11 @@ function UserDriverDirectory({ onToast }: { onToast: (msg: string, type: 'succes
     if (statusFilter !== 'all' && d.status !== statusFilter) return false;
     const q = search.toLowerCase();
     return !q || `${d.fullName} ${d.phone} ${d.ghanaCardNumber} ${d.motorcyclePlate} ${d.currentZone}`.toLowerCase().includes(q);
+  });
+
+  const filteredPassengers = passengers.filter(p => {
+    const q = search.toLowerCase();
+    return !q || `${p.full_name || ''} ${p.username || ''} ${p.phone_number || p.phone || ''} ${p.email || ''}`.toLowerCase().includes(q);
   });
 
   const counts = {
@@ -1265,34 +1301,104 @@ function UserDriverDirectory({ onToast }: { onToast: (msg: string, type: 'succes
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20, flexWrap: 'wrap', gap: 12 }}>
         <div>
           <h2 style={{ color: '#F1F5F9', fontSize: 22, fontWeight: 800, margin: 0 }}>User & Driver Directory</h2>
-          <p style={{ color: '#64748B', fontSize: 13, margin: '4px 0 0' }}>{drivers.length} registered drivers in the Ashaiman network</p>
+          <p style={{ color: '#64748B', fontSize: 13, margin: '4px 0 0' }}>
+            {drivers.length} registered driver{drivers.length === 1 ? '' : 's'} · {passengers.length} passenger{passengers.length === 1 ? '' : 's'} in the Ashaiman network
+          </p>
         </div>
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
           <div style={{ position: 'relative' }}>
             <Search size={14} color='#64748B' style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }} />
-            <input value={search} onChange={e => setSearch(e.target.value)} placeholder='Search by name, phone, plate…' style={{ background: 'rgba(30,41,59,0.8)', border: `1px solid ${GLASS_BORDER}`, borderRadius: 10, padding: '8px 12px 8px 34px', color: '#F1F5F9', fontSize: 13, outline: 'none', width: 240 }} />
+            <input value={search} onChange={e => setSearch(e.target.value)} placeholder={directoryView === 'drivers' ? 'Search by name, phone, plate…' : 'Search passengers…'} style={{ background: 'rgba(30,41,59,0.8)', border: `1px solid ${GLASS_BORDER}`, borderRadius: 10, padding: '8px 12px 8px 34px', color: '#F1F5F9', fontSize: 13, outline: 'none', width: 240 }} />
           </div>
-          <button onClick={() => loadDrivers(false)} style={{ background: `${ACCENT}22`, border: `1px solid ${ACCENT}44`, borderRadius: 10, padding: '8px 14px', cursor: 'pointer', color: ACCENT, display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600, fontFamily: 'inherit' }}>
+          <button onClick={() => loadDirectory(false)} style={{ background: `${ACCENT}22`, border: `1px solid ${ACCENT}44`, borderRadius: 10, padding: '8px 14px', cursor: 'pointer', color: ACCENT, display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600, fontFamily: 'inherit' }}>
             <RefreshCw size={14} /> Refresh
           </button>
         </div>
       </div>
 
-      {errorMsg && <ErrorBanner message={errorMsg} onRetry={() => loadDrivers(false)} />}
+      {errorMsg && <ErrorBanner message={errorMsg} onRetry={() => loadDirectory(false)} />}
 
-      <div style={{ display: 'flex', gap: 8, marginBottom: 20, flexWrap: 'wrap' }}>
-        {(['all', 'approved', 'pending', 'rejected', 'suspended'] as const).map(s => (
-          <button key={s} onClick={() => setStatusFilter(s)} style={{ background: statusFilter === s ? `${getStatusColor(s === 'all' ? 'accepted' : s)}22` : 'rgba(30,41,59,0.6)', border: statusFilter === s ? `1px solid ${getStatusColor(s === 'all' ? 'accepted' : s)}55` : `1px solid ${GLASS_BORDER}`, borderRadius: 10, padding: '7px 14px', cursor: 'pointer', color: statusFilter === s ? getStatusColor(s === 'all' ? 'accepted' : s) : '#94A3B8', fontWeight: 700, fontSize: 13, fontFamily: 'inherit' }}>
-            {s === 'all' ? 'All' : s.charAt(0).toUpperCase() + s.slice(1)}
-            <span style={{ marginLeft: 6, fontSize: 11, opacity: 0.7 }}>({counts[s]})</span>
+      {/* Drivers / Passengers toggle */}
+      <div style={{ display: 'flex', gap: 8, marginBottom: 16, flexWrap: 'wrap' }}>
+        {([
+          { id: 'drivers' as const, label: `Drivers (${drivers.length})` },
+          { id: 'passengers' as const, label: `Passengers (${passengers.length})` },
+        ]).map(item => (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => setDirectoryView(item.id)}
+            style={{
+              background: directoryView === item.id ? `${ACCENT}22` : 'rgba(30,41,59,0.6)',
+              border: directoryView === item.id ? `1px solid ${ACCENT}66` : `1px solid ${GLASS_BORDER}`,
+              borderRadius: 10,
+              padding: '8px 16px',
+              cursor: 'pointer',
+              color: directoryView === item.id ? ACCENT : '#94A3B8',
+              fontWeight: 800,
+              fontSize: 13,
+              fontFamily: 'inherit',
+            }}
+          >
+            {item.label}
           </button>
         ))}
       </div>
 
-      {loading && <div style={{ display: 'flex', justifyContent: 'center', padding: 60 }}><Spinner size={36} /></div>}
-      {!loading && !errorMsg && filtered.length === 0 && <EmptyState icon={Users} title='No drivers found' sub='Try adjusting your search or filter' />}
+      {directoryView === 'drivers' && (
+        <div style={{ display: 'flex', gap: 8, marginBottom: 20, flexWrap: 'wrap' }}>
+          {(['all', 'approved', 'pending', 'rejected', 'suspended'] as const).map(s => (
+            <button key={s} onClick={() => setStatusFilter(s)} style={{ background: statusFilter === s ? `${getStatusColor(s === 'all' ? 'accepted' : s)}22` : 'rgba(30,41,59,0.6)', border: statusFilter === s ? `1px solid ${getStatusColor(s === 'all' ? 'accepted' : s)}55` : `1px solid ${GLASS_BORDER}`, borderRadius: 10, padding: '7px 14px', cursor: 'pointer', color: statusFilter === s ? getStatusColor(s === 'all' ? 'accepted' : s) : '#94A3B8', fontWeight: 700, fontSize: 13, fontFamily: 'inherit' }}>
+              {s === 'all' ? 'All' : s.charAt(0).toUpperCase() + s.slice(1)}
+              <span style={{ marginLeft: 6, fontSize: 11, opacity: 0.7 }}>({counts[s]})</span>
+            </button>
+          ))}
+        </div>
+      )}
 
-      {!loading && filtered.length > 0 && (
+      {loading && <div style={{ display: 'flex', justifyContent: 'center', padding: 60 }}><Spinner size={36} /></div>}
+
+      {directoryView === 'passengers' && !loading && !errorMsg && filteredPassengers.length === 0 && (
+        <EmptyState icon={Users} title='No passengers registered yet' sub='New passenger sign-ups appear here automatically in real-time' />
+      )}
+
+      {directoryView === 'passengers' && !loading && filteredPassengers.length > 0 && (
+        <GlassCard>
+          <div style={{ overflowX: 'auto' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+              <thead>
+                <tr style={{ borderBottom: `1px solid ${GLASS_BORDER}` }}>
+                  {['Passenger', 'Username', 'Phone', 'Email', 'Joined'].map(h => (
+                    <th key={h} style={{ color: '#64748B', fontWeight: 700, textAlign: 'left', padding: '12px 14px', fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.04em', whiteSpace: 'nowrap' }}>{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {filteredPassengers.map(pax => (
+                  <tr key={pax.id} style={{ borderBottom: `1px solid ${GLASS_BORDER}` }}>
+                    <td style={{ padding: '12px 14px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                        <div style={{ width: 34, height: 34, borderRadius: 10, background: `${SUCCESS}22`, display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', border: `1px solid ${SUCCESS}33`, flexShrink: 0 }}>
+                          {pax.avatar_url ? <img src={pax.avatar_url} alt='' style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <User size={16} color={SUCCESS} />}
+                        </div>
+                        <div style={{ color: '#F1F5F9', fontWeight: 700 }}>{pax.full_name || 'Passenger'}</div>
+                      </div>
+                    </td>
+                    <td style={{ padding: '12px 14px', color: ACCENT, fontWeight: 600 }}>{pax.username ? `@${pax.username}` : '—'}</td>
+                    <td style={{ padding: '12px 14px', color: '#CBD5E1' }}>{pax.phone_number || pax.phone || '—'}</td>
+                    <td style={{ padding: '12px 14px', color: '#94A3B8' }}>{pax.email || '—'}</td>
+                    <td style={{ padding: '12px 14px', color: '#64748B', fontSize: 12 }}>{pax.created_at ? formatDate(pax.created_at) : '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </GlassCard>
+      )}
+
+      {directoryView === 'drivers' && !loading && !errorMsg && filtered.length === 0 && <EmptyState icon={Users} title='No drivers found' sub='Try adjusting your search or filter' />}
+
+      {directoryView === 'drivers' && !loading && filtered.length > 0 && (
         <GlassCard>
           <div style={{ overflowX: 'auto' }}>
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
@@ -1390,11 +1496,19 @@ function FinancialsComingSoon() {
   );
 }
 
-async function checkIsAdminDetail(): Promise<{ ok: boolean; reason?: string }> {
-  if (!isSupabaseConfigured || !supabase) {
-    return { ok: false, reason: 'Supabase is not configured.' };
-  }
-  try {
+async function checkIsAdmin(): Promise<boolean> {
+  if (!isSupabaseConfigured || !supabase) return false;
+  async function checkIsAdminDetail(): Promise<{ ok: boolean; reason?: string }> {
+    if (!isSupabaseConfigured || !supabase) {
+      return { ok: false, reason: 'Supabase is not configured.' };
+    }
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) return false;
+      const { data, error } = await supabase.from('profiles').select('is_admin').eq('id', user.id).maybeSingle();
+      if (error || !data) return false;
+      return data.is_admin === true;
+    } catch { return false; }
     const { data: { user }, error: userErr } = await withTimeout(
       supabase.auth.getUser(),
       6_000,
@@ -1520,37 +1634,40 @@ export const AdminPortal: React.FC<AdminPortalPageProps> = ({ onBackToHome }) =>
       );
       if (error) throw error;
 
-      const result = await checkIsAdminDetail();
-      if (!result.ok) {
-        await supabase.auth.signOut().catch(() => { });
-        setAuthError(
-          result.reason ||
-          'This account does not have admin privileges (profiles.is_admin must be TRUE).'
-        );
-        return;
+      const isAdmin = await checkIsAdmin();
+      if (!isAdmin) {
+        const result = await checkIsAdminDetail();
+        if (!result.ok) {
+          await supabase.auth.signOut().catch(() => { });
+          setAuthError('This account does not have admin privileges (profiles.is_admin must be TRUE).');
+          setAuthError(
+            result.reason ||
+            'This account does not have admin privileges (profiles.is_admin must be TRUE).'
+          );
+          return;
+        }
+
+        setAuthState('authenticated');
+        setAdminPassword('');
+      } catch (err: any) {
+        setAuthError(err?.message || 'Sign-in failed. Verify credentials and network.');
+      } finally {
+        setSigningIn(false);
       }
+    };
 
-      setAuthState('authenticated');
+    const handleLogout = async () => {
+      if (supabase) {
+        await supabase.auth.signOut().catch(() => { });
+      }
+      sessionStorage.removeItem('safmove_admin_page_auth');
+      setAuthState('passcode_required');
       setAdminPassword('');
-    } catch (err: any) {
-      setAuthError(err?.message || 'Sign-in failed. Verify credentials and network.');
-    } finally {
-      setSigningIn(false);
-    }
-  };
+      setAuthError(null);
+    };
 
-  const handleLogout = async () => {
-    if (supabase) {
-      await supabase.auth.signOut().catch(() => { });
-    }
-    sessionStorage.removeItem('safmove_admin_page_auth');
-    setAuthState('passcode_required');
-    setAdminPassword('');
-    setAuthError(null);
-  };
-
-  // Global CSS
-  const globalCSS = `
+    // Global CSS
+    const globalCSS = `
     @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700;800;900&display=swap');
     * { box-sizing: border-box; }
     @keyframes spin        { to { transform: rotate(360deg); } }
@@ -1564,172 +1681,172 @@ export const AdminPortal: React.FC<AdminPortalPageProps> = ({ onBackToHome }) =>
     ::-webkit-scrollbar-thumb:hover { background: rgba(148,163,184,0.4); }
   `;
 
-  // Loading
-  if (authState === 'checking') {
-    return (
-      <div style={{ minHeight: '100vh', background: BG_DARK, display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 16, fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
-        <style>{globalCSS}</style>
-        <Spinner size={40} />
-        <div style={{ color: '#64748B', fontSize: 14, fontWeight: 600 }}>Verifying admin credentials…</div>
-      </div>
-    );
-  }
+    // Loading
+    if (authState === 'checking') {
+      return (
+        <div style={{ minHeight: '100vh', background: BG_DARK, display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 16, fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
+          <style>{globalCSS}</style>
+          <Spinner size={40} />
+          <div style={{ color: '#64748B', fontSize: 14, fontWeight: 600 }}>Verifying admin credentials…</div>
+        </div>
+      );
+    }
 
-  // Login screen (real Supabase Auth gated by profiles.is_admin = TRUE)
-  if (authState === 'passcode_required') {
+    // Login screen (real Supabase Auth gated by profiles.is_admin = TRUE)
+    if (authState === 'passcode_required') {
+      return (
+        <div style={{ minHeight: '100vh', background: `linear-gradient(160deg, #020617 0%, ${BG_DARK} 50%, #020617 100%)`, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16, fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
+          <style>{globalCSS}</style>
+          <GlassCard style={{ width: '100%', maxWidth: 420, padding: 36, textAlign: 'center' }}>
+            <div style={{ width: 64, height: 64, borderRadius: 18, background: `${ACCENT}22`, border: `2px solid ${ACCENT}55`, display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 20px' }}>
+              <Lock size={28} color={ACCENT} />
+            </div>
+            <div style={{ color: ACCENT, fontWeight: 900, fontSize: 22, marginBottom: 4 }}>SafMove Dispatch</div>
+            <div style={{ color: '#64748B', fontSize: 13, marginBottom: 24 }}>Ashaiman Operations Admin Sign-In</div>
+            <form onSubmit={handleAdminLogin} style={{ textAlign: 'left', display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div>
+                <label style={{ display: 'block', color: '#94A3B8', fontSize: 12, fontWeight: 700, marginBottom: 6, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Admin Email</label>
+                <input
+                  type='email'
+                  value={adminEmail}
+                  onChange={e => setAdminEmail(e.target.value)}
+                  placeholder='admin@safmove.gh'
+                  autoFocus
+                  required
+                  style={{ width: '100%', boxSizing: 'border-box', background: 'rgba(15,23,42,0.8)', border: `1px solid ${GLASS_BORDER}`, borderRadius: 12, padding: '12px 16px', color: '#F1F5F9', fontSize: 14, outline: 'none', fontFamily: 'inherit' }}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', color: '#94A3B8', fontSize: 12, fontWeight: 700, marginBottom: 6, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Password</label>
+                <input
+                  type='password'
+                  value={adminPassword}
+                  onChange={e => setAdminPassword(e.target.value)}
+                  placeholder='Enter password…'
+                  required
+                  style={{ width: '100%', boxSizing: 'border-box', background: 'rgba(15,23,42,0.8)', border: `1px solid ${authError ? DANGER : GLASS_BORDER}`, borderRadius: 12, padding: '12px 16px', color: '#F1F5F9', fontSize: 14, outline: 'none', fontFamily: 'inherit' }}
+                />
+              </div>
+              {authError && (
+                <div style={{ color: '#FCA5A5', fontSize: 12, fontWeight: 600, background: `${DANGER}14`, padding: '10px 12px', borderRadius: 8, border: `1px solid ${DANGER}44`, lineHeight: 1.4 }}>
+                  {authError}
+                </div>
+              )}
+              <button
+                type='submit'
+                disabled={signingIn}
+                style={{ width: '100%', marginTop: 4, background: ACCENT, border: 'none', borderRadius: 12, padding: '13px', cursor: signingIn ? 'not-allowed' : 'pointer', color: '#0F172A', fontWeight: 900, fontSize: 15, fontFamily: 'inherit', opacity: signingIn ? 0.7 : 1 }}
+              >
+                {signingIn ? 'Verifying Admin…' : 'Sign In to Admin Portal'}
+              </button>
+            </form>
+            <p style={{ marginTop: 14, color: '#475569', fontSize: 11, lineHeight: 1.4 }}>
+              Requires a Supabase Auth account with <code style={{ color: '#94A3B8' }}>profiles.is_admin = true</code>.
+            </p>
+            {onBackToHome && <button onClick={onBackToHome} style={{ marginTop: 10, background: 'none', border: 'none', cursor: 'pointer', color: '#64748B', fontSize: 13, fontWeight: 600, fontFamily: 'inherit' }}>← Back to SafMove</button>}
+          </GlassCard>
+        </div>
+      );
+    }
+
+    // Tab config
+    const TABS: { id: AdminTab; label: string; icon: React.ElementType; badge?: number; tag?: string }[] = [
+      { id: 'verifications', label: 'Driver Verification', icon: ClipboardList, badge: pendingCount },
+      { id: 'fleet', label: 'Live Operations', icon: Bike },
+      { id: 'safety', label: 'SOS & Incidents', icon: AlertTriangle, badge: sosCount },
+      { id: 'financials', label: 'Financials & MoMo', icon: DollarSign, tag: 'Soon' },
+      { id: 'directory', label: 'User & Driver Directory', icon: Users },
+    ];
+
+    const currentTabLabel = TABS.find(t => t.id === activeTab)?.label || 'Admin Portal';
+
+    // Authenticated admin portal
     return (
-      <div style={{ minHeight: '100vh', background: `linear-gradient(160deg, #020617 0%, ${BG_DARK} 50%, #020617 100%)`, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16, fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
+      <div style={{ minHeight: '100vh', background: BG_DARK, fontFamily: "'Plus Jakarta Sans', 'Inter', sans-serif", display: 'flex', flexDirection: 'column' }}>
         <style>{globalCSS}</style>
-        <GlassCard style={{ width: '100%', maxWidth: 420, padding: 36, textAlign: 'center' }}>
-          <div style={{ width: 64, height: 64, borderRadius: 18, background: `${ACCENT}22`, border: `2px solid ${ACCENT}55`, display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 20px' }}>
-            <Lock size={28} color={ACCENT} />
+
+        {/* ── TOP BAR ─────────────────────────────────────────────────────────── */}
+        <div style={{ background: 'rgba(15,23,42,0.97)', borderBottom: `1px solid ${GLASS_BORDER}`, backdropFilter: 'blur(20px)', padding: '0 24px', height: 60, display: 'flex', alignItems: 'center', justifyContent: 'space-between', position: 'sticky', top: 0, zIndex: 100, flexShrink: 0, gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <div style={{ width: 34, height: 34, borderRadius: 10, background: `${ACCENT}22`, border: `1px solid ${ACCENT}44`, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              <ShieldCheck size={18} color={ACCENT} />
+            </div>
+            <div>
+              <div style={{ fontWeight: 900, fontSize: 14, color: '#F1F5F9', lineHeight: 1 }}>SafMove Admin</div>
+              <div style={{ fontSize: 10, color: '#64748B', fontWeight: 600, letterSpacing: '0.05em' }}>ASHAIMAN COMMAND CENTER</div>
+            </div>
           </div>
-          <div style={{ color: ACCENT, fontWeight: 900, fontSize: 22, marginBottom: 4 }}>SafMove Dispatch</div>
-          <div style={{ color: '#64748B', fontSize: 13, marginBottom: 24 }}>Ashaiman Operations Admin Sign-In</div>
-          <form onSubmit={handleAdminLogin} style={{ textAlign: 'left', display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div>
-              <label style={{ display: 'block', color: '#94A3B8', fontSize: 12, fontWeight: 700, marginBottom: 6, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Admin Email</label>
-              <input
-                type='email'
-                value={adminEmail}
-                onChange={e => setAdminEmail(e.target.value)}
-                placeholder='admin@safmove.gh'
-                autoFocus
-                required
-                style={{ width: '100%', boxSizing: 'border-box', background: 'rgba(15,23,42,0.8)', border: `1px solid ${GLASS_BORDER}`, borderRadius: 12, padding: '12px 16px', color: '#F1F5F9', fontSize: 14, outline: 'none', fontFamily: 'inherit' }}
-              />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, background: isSupabaseConfigured ? `${SUCCESS}15` : 'rgba(100,116,139,0.1)', border: `1px solid ${isSupabaseConfigured ? SUCCESS : '#64748B'}33`, borderRadius: 20, padding: '4px 10px' }}>
+              {isSupabaseConfigured ? <Wifi size={12} color={SUCCESS} /> : <WifiOff size={12} color='#64748B' />}
+              <span style={{ fontSize: 11, fontWeight: 700, color: isSupabaseConfigured ? SUCCESS : '#64748B' }}>{isSupabaseConfigured ? 'Live' : 'Offline'}</span>
             </div>
-            <div>
-              <label style={{ display: 'block', color: '#94A3B8', fontSize: 12, fontWeight: 700, marginBottom: 6, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Password</label>
-              <input
-                type='password'
-                value={adminPassword}
-                onChange={e => setAdminPassword(e.target.value)}
-                placeholder='Enter password…'
-                required
-                style={{ width: '100%', boxSizing: 'border-box', background: 'rgba(15,23,42,0.8)', border: `1px solid ${authError ? DANGER : GLASS_BORDER}`, borderRadius: 12, padding: '12px 16px', color: '#F1F5F9', fontSize: 14, outline: 'none', fontFamily: 'inherit' }}
-              />
+            <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, color: '#94A3B8', fontWeight: 600 }}>
+              <span style={{ width: 8, height: 8, borderRadius: '50%', background: SUCCESS, display: 'inline-block', animation: 'breathe 2s ease infinite' }} />
+              {onlineCount} online
             </div>
-            {authError && (
-              <div style={{ color: '#FCA5A5', fontSize: 12, fontWeight: 600, background: `${DANGER}14`, padding: '10px 12px', borderRadius: 8, border: `1px solid ${DANGER}44`, lineHeight: 1.4 }}>
-                {authError}
+            {sosCount > 0 && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 5, background: `${DANGER}22`, border: `1px solid ${DANGER}55`, borderRadius: 20, padding: '4px 10px', animation: 'pulseBorder 1.2s ease infinite' }}>
+                <AlertTriangle size={12} color={DANGER} />
+                <span style={{ fontSize: 11, fontWeight: 800, color: DANGER }}>{sosCount} SOS</span>
               </div>
             )}
-            <button
-              type='submit'
-              disabled={signingIn}
-              style={{ width: '100%', marginTop: 4, background: ACCENT, border: 'none', borderRadius: 12, padding: '13px', cursor: signingIn ? 'not-allowed' : 'pointer', color: '#0F172A', fontWeight: 900, fontSize: 15, fontFamily: 'inherit', opacity: signingIn ? 0.7 : 1 }}
-            >
-              {signingIn ? 'Verifying Admin…' : 'Sign In to Admin Portal'}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 5, color: '#64748B', fontSize: 12, fontWeight: 700, fontFamily: 'monospace' }}>
+              <Clock size={12} />
+              {clock.toLocaleTimeString('en-GH', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+            </div>
+            <button onClick={handleLogout} style={{ background: 'rgba(100,116,139,0.1)', border: `1px solid ${GLASS_BORDER}`, borderRadius: 8, padding: '5px 10px', cursor: 'pointer', color: '#64748B', display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, fontWeight: 700, fontFamily: 'inherit' }}>
+              <LogOut size={13} /> Logout
             </button>
-          </form>
-          <p style={{ marginTop: 14, color: '#475569', fontSize: 11, lineHeight: 1.4 }}>
-            Requires a Supabase Auth account with <code style={{ color: '#94A3B8' }}>profiles.is_admin = true</code>.
-          </p>
-          {onBackToHome && <button onClick={onBackToHome} style={{ marginTop: 10, background: 'none', border: 'none', cursor: 'pointer', color: '#64748B', fontSize: 13, fontWeight: 600, fontFamily: 'inherit' }}>← Back to SafMove</button>}
-        </GlassCard>
+          </div>
+        </div>
+
+        {/* ── BODY ──────────────────────────────────────────────────────────────── */}
+        <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
+          {/* Sidebar */}
+          <nav style={{ width: 240, flexShrink: 0, background: 'rgba(15,23,42,0.97)', borderRight: `1px solid ${GLASS_BORDER}`, padding: '20px 12px', display: 'flex', flexDirection: 'column', gap: 4, overflowY: 'auto' }}>
+            <div style={{ fontSize: 10, color: '#475569', fontWeight: 800, letterSpacing: '0.08em', textTransform: 'uppercase', padding: '0 8px', marginBottom: 8 }}>Navigation</div>
+            {TABS.map(tab => {
+              const Icon = tab.icon;
+              const isActive = activeTab === tab.id;
+              const hasBadge = (tab.badge ?? 0) > 0;
+              return (
+                <button key={tab.id} onClick={() => setActiveTab(tab.id)} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px', borderRadius: 10, cursor: 'pointer', border: 'none', background: isActive ? `${ACCENT}18` : 'transparent', color: isActive ? ACCENT : '#94A3B8', fontWeight: isActive ? 800 : 600, fontSize: 13, width: '100%', textAlign: 'left', transition: 'all 0.15s ease', borderLeft: isActive ? `3px solid ${ACCENT}` : '3px solid transparent', fontFamily: 'inherit' }}>
+                  <Icon size={16} />
+                  <span style={{ flex: 1 }}>{tab.label}</span>
+                  {hasBadge && <span style={{ background: tab.id === 'safety' ? DANGER : ACCENT, color: tab.id === 'safety' ? '#fff' : '#0F172A', borderRadius: 20, padding: '1px 7px', fontSize: 11, fontWeight: 800 }}>{tab.badge}</span>}
+                </button>
+              );
+            })}
+            {onBackToHome && (
+              <div style={{ marginTop: 'auto', paddingTop: 16 }}>
+                <button onClick={onBackToHome} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '9px 12px', borderRadius: 10, cursor: 'pointer', border: 'none', background: 'transparent', color: '#475569', fontWeight: 600, fontSize: 12, width: '100%', fontFamily: 'inherit' }}>
+                  <ArrowUpRight size={14} /> Back to SafMove
+                </button>
+              </div>
+            )}
+          </nav>
+
+          {/* Main Content */}
+          <main style={{ flex: 1, overflowY: 'auto', padding: '28px 28px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#475569', marginBottom: 22 }}>
+              <ShieldCheck size={13} color='#475569' />
+              Admin Portal
+              <ChevronRight size={12} />
+              <span style={{ color: ACCENT, fontWeight: 700 }}>{currentTabLabel}</span>
+            </div>
+
+            {activeTab === 'verifications' && <DriverVerificationQueue onToast={showToast} />}
+            {activeTab === 'fleet' && <LiveOperations onToast={showToast} />}
+            {activeTab === 'safety' && <SOSControl onToast={showToast} />}
+            {activeTab === 'financials' && <FinancialsComingSoon />}
+            {activeTab === 'directory' && <UserDriverDirectory onToast={showToast} />}
+          </main>
+        </div>
+
+        {toast && <Toast msg={toast.msg} type={toast.type} />}
       </div>
     );
-  }
+  };
 
-  // Tab config
-  const TABS: { id: AdminTab; label: string; icon: React.ElementType; badge?: number; tag?: string }[] = [
-    { id: 'verifications', label: 'Driver Verification', icon: ClipboardList, badge: pendingCount },
-    { id: 'fleet', label: 'Live Operations', icon: Bike },
-    { id: 'safety', label: 'SOS & Incidents', icon: AlertTriangle, badge: sosCount },
-    { id: 'financials', label: 'Financials & MoMo', icon: DollarSign, tag: 'Soon' },
-    { id: 'directory', label: 'User & Driver Directory', icon: Users },
-  ];
-
-  const currentTabLabel = TABS.find(t => t.id === activeTab)?.label || 'Admin Portal';
-
-  // Authenticated admin portal
-  return (
-    <div style={{ minHeight: '100vh', background: BG_DARK, fontFamily: "'Plus Jakarta Sans', 'Inter', sans-serif", display: 'flex', flexDirection: 'column' }}>
-      <style>{globalCSS}</style>
-
-      {/* ── TOP BAR ─────────────────────────────────────────────────────────── */}
-      <div style={{ background: 'rgba(15,23,42,0.97)', borderBottom: `1px solid ${GLASS_BORDER}`, backdropFilter: 'blur(20px)', padding: '0 24px', height: 60, display: 'flex', alignItems: 'center', justifyContent: 'space-between', position: 'sticky', top: 0, zIndex: 100, flexShrink: 0, gap: 12 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <div style={{ width: 34, height: 34, borderRadius: 10, background: `${ACCENT}22`, border: `1px solid ${ACCENT}44`, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-            <ShieldCheck size={18} color={ACCENT} />
-          </div>
-          <div>
-            <div style={{ fontWeight: 900, fontSize: 14, color: '#F1F5F9', lineHeight: 1 }}>SafMove Admin</div>
-            <div style={{ fontSize: 10, color: '#64748B', fontWeight: 600, letterSpacing: '0.05em' }}>ASHAIMAN COMMAND CENTER</div>
-          </div>
-        </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, background: isSupabaseConfigured ? `${SUCCESS}15` : 'rgba(100,116,139,0.1)', border: `1px solid ${isSupabaseConfigured ? SUCCESS : '#64748B'}33`, borderRadius: 20, padding: '4px 10px' }}>
-            {isSupabaseConfigured ? <Wifi size={12} color={SUCCESS} /> : <WifiOff size={12} color='#64748B' />}
-            <span style={{ fontSize: 11, fontWeight: 700, color: isSupabaseConfigured ? SUCCESS : '#64748B' }}>{isSupabaseConfigured ? 'Live' : 'Offline'}</span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, color: '#94A3B8', fontWeight: 600 }}>
-            <span style={{ width: 8, height: 8, borderRadius: '50%', background: SUCCESS, display: 'inline-block', animation: 'breathe 2s ease infinite' }} />
-            {onlineCount} online
-          </div>
-          {sosCount > 0 && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 5, background: `${DANGER}22`, border: `1px solid ${DANGER}55`, borderRadius: 20, padding: '4px 10px', animation: 'pulseBorder 1.2s ease infinite' }}>
-              <AlertTriangle size={12} color={DANGER} />
-              <span style={{ fontSize: 11, fontWeight: 800, color: DANGER }}>{sosCount} SOS</span>
-            </div>
-          )}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 5, color: '#64748B', fontSize: 12, fontWeight: 700, fontFamily: 'monospace' }}>
-            <Clock size={12} />
-            {clock.toLocaleTimeString('en-GH', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-          </div>
-          <button onClick={handleLogout} style={{ background: 'rgba(100,116,139,0.1)', border: `1px solid ${GLASS_BORDER}`, borderRadius: 8, padding: '5px 10px', cursor: 'pointer', color: '#64748B', display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, fontWeight: 700, fontFamily: 'inherit' }}>
-            <LogOut size={13} /> Logout
-          </button>
-        </div>
-      </div>
-
-      {/* ── BODY ──────────────────────────────────────────────────────────────── */}
-      <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
-        {/* Sidebar */}
-        <nav style={{ width: 240, flexShrink: 0, background: 'rgba(15,23,42,0.97)', borderRight: `1px solid ${GLASS_BORDER}`, padding: '20px 12px', display: 'flex', flexDirection: 'column', gap: 4, overflowY: 'auto' }}>
-          <div style={{ fontSize: 10, color: '#475569', fontWeight: 800, letterSpacing: '0.08em', textTransform: 'uppercase', padding: '0 8px', marginBottom: 8 }}>Navigation</div>
-          {TABS.map(tab => {
-            const Icon = tab.icon;
-            const isActive = activeTab === tab.id;
-            const hasBadge = (tab.badge ?? 0) > 0;
-            return (
-              <button key={tab.id} onClick={() => setActiveTab(tab.id)} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px', borderRadius: 10, cursor: 'pointer', border: 'none', background: isActive ? `${ACCENT}18` : 'transparent', color: isActive ? ACCENT : '#94A3B8', fontWeight: isActive ? 800 : 600, fontSize: 13, width: '100%', textAlign: 'left', transition: 'all 0.15s ease', borderLeft: isActive ? `3px solid ${ACCENT}` : '3px solid transparent', fontFamily: 'inherit' }}>
-                <Icon size={16} />
-                <span style={{ flex: 1 }}>{tab.label}</span>
-                {hasBadge && <span style={{ background: tab.id === 'safety' ? DANGER : ACCENT, color: tab.id === 'safety' ? '#fff' : '#0F172A', borderRadius: 20, padding: '1px 7px', fontSize: 11, fontWeight: 800 }}>{tab.badge}</span>}
-              </button>
-            );
-          })}
-          {onBackToHome && (
-            <div style={{ marginTop: 'auto', paddingTop: 16 }}>
-              <button onClick={onBackToHome} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '9px 12px', borderRadius: 10, cursor: 'pointer', border: 'none', background: 'transparent', color: '#475569', fontWeight: 600, fontSize: 12, width: '100%', fontFamily: 'inherit' }}>
-                <ArrowUpRight size={14} /> Back to SafMove
-              </button>
-            </div>
-          )}
-        </nav>
-
-        {/* Main Content */}
-        <main style={{ flex: 1, overflowY: 'auto', padding: '28px 28px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#475569', marginBottom: 22 }}>
-            <ShieldCheck size={13} color='#475569' />
-            Admin Portal
-            <ChevronRight size={12} />
-            <span style={{ color: ACCENT, fontWeight: 700 }}>{currentTabLabel}</span>
-          </div>
-
-          {activeTab === 'verifications' && <DriverVerificationQueue onToast={showToast} />}
-          {activeTab === 'fleet' && <LiveOperations onToast={showToast} />}
-          {activeTab === 'safety' && <SOSControl onToast={showToast} />}
-          {activeTab === 'financials' && <FinancialsComingSoon />}
-          {activeTab === 'directory' && <UserDriverDirectory onToast={showToast} />}
-        </main>
-      </div>
-
-      {toast && <Toast msg={toast.msg} type={toast.type} />}
-    </div>
-  );
-};
-
-export default AdminPortal;
+  export default AdminPortal;
