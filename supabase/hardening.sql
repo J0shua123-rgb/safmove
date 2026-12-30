@@ -128,3 +128,53 @@ $$;
 
 REVOKE ALL ON FUNCTION public.accept_trip(uuid, uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.accept_trip(uuid, uuid) TO authenticated;
+
+-- 6. Fix RLS infinite recursion on public.profiles
+-- Use a SECURITY DEFINER helper so policies can check admin status without querying profiles under RLS.
+CREATE OR REPLACE FUNCTION public.is_admin()
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT COALESCE(
+    (SELECT is_admin FROM public.profiles WHERE id::text = auth.uid()::text),
+    false
+  );
+$$;
+
+REVOKE ALL ON FUNCTION public.is_admin() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.is_admin() TO authenticated;
+
+-- Drop any recursive admin policies on profiles and recreate non-recursive ones
+DO $$
+DECLARE
+  pol record;
+BEGIN
+  FOR pol IN
+    SELECT policyname
+    FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'profiles'
+  LOOP
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.profiles', pol.policyname);
+  END LOOP;
+END $$;
+
+ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "Users and admins can read profiles"
+  ON public.profiles FOR SELECT
+  TO authenticated
+  USING (id::text = auth.uid()::text OR public.is_admin());
+
+CREATE POLICY "Users can insert own profile"
+  ON public.profiles FOR INSERT
+  TO authenticated
+  WITH CHECK (id::text = auth.uid()::text);
+
+CREATE POLICY "Users and admins can update profiles"
+  ON public.profiles FOR UPDATE
+  TO authenticated
+  USING (id::text = auth.uid()::text OR public.is_admin())
+  WITH CHECK (id::text = auth.uid()::text OR public.is_admin());

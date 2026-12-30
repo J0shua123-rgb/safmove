@@ -136,6 +136,15 @@ function AppContent() {
       try {
         const userRole = session.user.user_metadata?.role;
         const online = typeof navigator === 'undefined' ? true : navigator.onLine;
+        const currentHash = typeof window !== 'undefined' ? window.location.hash.toLowerCase() : '';
+        const isOnAdminRoute =
+          currentHash.includes('admin') || currentHash.includes('secret-admin-portal');
+
+        // Never kick an admin (or a user signing in on #/secret-admin-portal) to passengerMap
+        if (isOnAdminRoute) {
+          setCurrentRoute('admin');
+          return;
+        }
 
         // Check live drivers table in Supabase only when online
         if (supabase && online) {
@@ -259,8 +268,13 @@ function AppContent() {
         setAuthReconnecting(false);
         clearLocalPassengerProfile();
         clearDriverSession();
-        window.location.hash = '#/passenger-map';
-        setCurrentRoute('passengerMap');
+        const currentHash = typeof window !== 'undefined' ? window.location.hash.toLowerCase() : '';
+        const isOnAdminRoute =
+          currentHash.includes('admin') || currentHash.includes('secret-admin-portal');
+        if (!isOnAdminRoute) {
+          window.location.hash = '#/passenger-map';
+          setCurrentRoute('passengerMap');
+        }
       } else if (event === 'SIGNED_IN' && session) {
         setAuthReconnecting(false);
         await resolveSessionUser(session);
