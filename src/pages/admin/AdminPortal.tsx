@@ -1496,19 +1496,11 @@ function FinancialsComingSoon() {
   );
 }
 
-async function checkIsAdmin(): Promise<boolean> {
-  if (!isSupabaseConfigured || !supabase) return false;
-  async function checkIsAdminDetail(): Promise<{ ok: boolean; reason?: string }> {
-    if (!isSupabaseConfigured || !supabase) {
-      return { ok: false, reason: 'Supabase is not configured.' };
-    }
-    try {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) return false;
-      const { data, error } = await supabase.from('profiles').select('is_admin').eq('id', user.id).maybeSingle();
-      if (error || !data) return false;
-      return data.is_admin === true;
-    } catch { return false; }
+async function checkIsAdminDetail(): Promise<{ ok: boolean; reason?: string }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, reason: 'Supabase is not configured.' };
+  }
+  try {
     const { data: { user }, error: userErr } = await withTimeout(
       supabase.auth.getUser(),
       6_000,
@@ -1634,29 +1626,26 @@ export const AdminPortal: React.FC<AdminPortalPageProps> = ({ onBackToHome }) =>
       );
       if (error) throw error;
 
-      const isAdmin = await checkIsAdmin();
-      if (!isAdmin) {
-        const result = await checkIsAdminDetail();
-        if (!result.ok) {
-          await supabase.auth.signOut().catch(() => { });
-          setAuthError('This account does not have admin privileges (profiles.is_admin must be TRUE).');
-          setAuthError(
-            result.reason ||
-            'This account does not have admin privileges (profiles.is_admin must be TRUE).'
-          );
-          return;
-        }
-
-        setAuthState('authenticated');
-        setAdminPassword('');
-      } catch (err: any) {
-        setAuthError(err?.message || 'Sign-in failed. Verify credentials and network.');
-      } finally {
-        setSigningIn(false);
+      const result = await checkIsAdminDetail();
+      if (!result.ok) {
+        await supabase.auth.signOut().catch(() => { });
+        setAuthError(
+          result.reason ||
+          'This account does not have admin privileges (profiles.is_admin must be TRUE).'
+        );
+        return;
       }
-    };
 
-    const handleLogout = async () => {
+      setAuthState('authenticated');
+      setAdminPassword('');
+    } catch (err: any) {
+      setAuthError(err?.message || 'Sign-in failed. Verify credentials and network.');
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleLogout = async () => {
       if (supabase) {
         await supabase.auth.signOut().catch(() => { });
       }
