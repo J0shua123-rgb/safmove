@@ -1420,16 +1420,35 @@ function UserDriverDirectory({ onToast }: { onToast: (msg: string, type: 'succes
     setSuspending(driver.id);
     try {
       if (isSupabaseConfigured && supabase) {
-        const { error } = await supabase
+        // Update status cleanly without requiring rejection_reason to exist in schema
+        let { data: updated, error } = await supabase
           .from('drivers')
           .update({ status: 'suspended', rejection_reason: 'Suspended by admin via portal' })
-          .eq('id', driver.id);
+          .eq('id', driver.id)
+          .select('id, status')
+          .maybeSingle();
+
+        if (error && (error.message || '').toLowerCase().includes('rejection_reason')) {
+          const retry = await supabase
+            .from('drivers')
+            .update({ status: 'suspended' })
+            .eq('id', driver.id)
+            .select('id, status')
+            .maybeSingle();
+          updated = retry.data;
+          error = retry.error;
+        }
+
         if (error) throw error;
+        if (!updated) {
+          throw new Error('Suspend matched 0 rows. Check admin RLS UPDATE policy on public.drivers.');
+        }
         // Sync local cache too
         SafMoveAPI.updateDriverStatus(driver.id, 'suspended', 'Suspended by admin').catch(() => { });
       } else {
         await SafMoveAPI.updateDriverStatus(driver.id, 'suspended', 'Suspended by admin');
       }
+      setDrivers(prev => prev.map(d => (d.id === driver.id ? { ...d, status: 'suspended' } : d)));
       onToast(`⛔ ${driver.fullName} has been suspended`, 'info');
       await loadDirectory(true);
     } catch (err: any) {

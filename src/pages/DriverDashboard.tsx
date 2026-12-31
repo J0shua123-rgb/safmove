@@ -693,18 +693,6 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
     }
   };
 
-  // ── Trigger Dispatch Request Helper ──────────────────────────────────────────
-  const triggerDispatch = (index = 0) => {
-    if (rideStage !== 'idle') return;
-    const sample = SAMPLE_DISPATCHES[index % SAMPLE_DISPATCHES.length];
-    setActiveDispatch({ ...sample, id: `dsp_${Date.now()}` });
-    setDispatchTimeLeft(15);
-    if (soundEnabled) {
-      playBeep(987, 'sine', 0.25);
-      setTimeout(() => playBeep(1318, 'sine', 0.25), 180);
-    }
-  };
-
   // ── 1. Real-World Driver Metrics from Supabase (bounded pagination) ──────────
   useEffect(() => {
     const fetchRealDriverMetrics = async () => {
@@ -935,75 +923,88 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
     };
   }, [activeDispatch, rideStage, soundEnabled]);
 
-  // ── Accept / Decline Dispatch (atomic RPC prevents double-bookings) ─────────
+  const [acceptingDispatch, setAcceptingDispatch] = useState(false);
+
+  // ── Accept / Decline Dispatch (atomic RPC with direct update fallback) ───────
   const handleAcceptDispatch = async () => {
-    if (!activeDispatch) return;
+    if (!activeDispatch || acceptingDispatch) return;
     if (timerRef.current) clearInterval(timerRef.current);
 
-    if (supabase && activeDispatch.id) {
-      if (typeof navigator !== 'undefined' && !navigator.onLine) {
-        setTripToast('You appear offline — reconnect to accept this ride.');
-        setTimeout(() => setTripToast(''), 4000);
-        return;
-      }
+    setAcceptingDispatch(true);
+    try {
+      if (supabase && activeDispatch.id) {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          setTripToast('You appear offline — reconnect to accept this ride.');
+          setTimeout(() => setTripToast(''), 4500);
+          return;
+        }
 
-      try {
-        const { error: rpcError } = await supabase.rpc('accept_trip', {
-          p_trip_id: activeDispatch.id,
-          p_driver_id: profile.id,
-        });
+        const directUpdateTrip = async () => {
+          const { data: claimed, error: fallbackErr } = await supabase!
+            .from('trips')
+            .update({
+              status: 'accepted',
+              driverId: profile.id,
+              driver_id: profile.id,
+              driverName: profile.fullName,
+              driverPhone: profile.phone,
+              driverPlate: profile.motorcyclePlate,
+              driverPhoto: profile.avatarUrl || null,
+              updatedAt: new Date().toISOString(),
+              updated_at: new Date().toISOString(),
+            })
+            .eq('id', activeDispatch.id)
+            .eq('status', 'requested')
+            .select('id, status')
+            .maybeSingle();
 
-        if (rpcError) {
-          const msg = (rpcError.message || '').toUpperCase();
-          if (msg.includes('TRIP_ALREADY_CLAIMED')) {
-            setActiveDispatch(null);
-            setTripToast('Trip was already accepted by another rider.');
-            setTimeout(() => setTripToast(''), 4000);
-            return;
+          if (fallbackErr) {
+            console.error('[DriverDashboard] Direct trip accept failed:', fallbackErr);
+            throw fallbackErr;
           }
-          // Fallback only if RPC is not deployed yet in Supabase SQL Editor
-          if (rpcError.code === 'PGRST202' || msg.includes('COULD NOT FIND THE FUNCTION')) {
-            const { data: claimed, error: fallbackErr } = await supabase
-              .from('trips')
-              .update({
-                status: 'accepted',
-                driverId: profile.id,
-                driver_id: profile.id,
-                driverName: profile.fullName,
-                driverPhone: profile.phone,
-                driverPlate: profile.motorcyclePlate,
-                driverPhoto: profile.avatarUrl || null,
-                updatedAt: new Date().toISOString(),
-                updated_at: new Date().toISOString(),
-              })
-              .eq('id', activeDispatch.id)
-              .eq('status', 'requested')
-              .select('id')
-              .maybeSingle();
+          if (!claimed) {
+            setActiveDispatch(null);
+            setTripToast('Trip was already accepted by another rider or cancelled.');
+            setTimeout(() => setTripToast(''), 4500);
+            return false;
+          }
+          return true;
+        };
 
-            if (fallbackErr) throw fallbackErr;
-            if (!claimed) {
+        try {
+          const { error: rpcError } = await supabase.rpc('accept_trip', {
+            p_trip_id: activeDispatch.id,
+            p_driver_id: profile.id,
+          });
+
+          if (rpcError) {
+            console.warn('[DriverDashboard] accept_trip RPC error:', rpcError);
+            const msg = (rpcError.message || '').toUpperCase();
+            if (msg.includes('TRIP_ALREADY_CLAIMED')) {
               setActiveDispatch(null);
               setTripToast('Trip was already accepted by another rider.');
-              setTimeout(() => setTripToast(''), 4000);
+              setTimeout(() => setTripToast(''), 4500);
               return;
             }
-          } else {
-            throw rpcError;
+            // Fallback to atomic conditional update when RPC is missing or has uuid/text type mismatch
+            const ok = await directUpdateTrip();
+            if (!ok) return;
           }
+        } catch (err: any) {
+          console.error('[DriverDashboard] Failed to accept trip in Supabase:', err);
+          setTripToast(`Could not accept trip: ${err?.message || 'please retry.'}`);
+          setTimeout(() => setTripToast(''), 5500);
+          return;
         }
-      } catch (err: any) {
-        console.error('Failed to atomically accept trip in Supabase:', err);
-        setTripToast('Could not accept trip — please retry.');
-        setTimeout(() => setTripToast(''), 4000);
-        return;
       }
-    }
 
-    if (soundEnabled) playBeep(1046, 'sine', 0.3);
-    setRideStage('to_pickup');
-    setTripToast(`Ride Accepted! Navigate to ${activeDispatch.pickupAddress}`);
-    setTimeout(() => setTripToast(''), 4000);
+      if (soundEnabled) playBeep(1046, 'sine', 0.3);
+      setRideStage('to_pickup');
+      setTripToast(`Ride Accepted! Navigate to ${activeDispatch.pickupAddress}`);
+      setTimeout(() => setTripToast(''), 4000);
+    } finally {
+      setAcceptingDispatch(false);
+    }
   };
 
   const handleDeclineDispatch = () => {
@@ -1216,25 +1217,6 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
               </p>
             </div>
           </div>
-
-          {/* Quick simulation trigger for tester */}
-          {rideStage === 'idle' && (
-            <button
-              id="dd-test-dispatch-btn"
-              type="button"
-              onClick={() => triggerDispatch(0)}
-              title="Summon incoming test ride dispatch"
-              className="flex items-center gap-1 text-[11px] font-extrabold px-2.5 py-1.5 rounded-xl transition-all active:scale-95 cursor-pointer shrink-0"
-              style={{
-                background: 'rgba(250,204,21,0.15)',
-                border: `1px solid ${YELLOW}`,
-                color: YELLOW,
-              }}
-            >
-              <span>⚡</span>
-              <span className="hidden sm:inline">Test Order</span>
-            </button>
-          )}
 
           {/* Sound Mute / Unmute */}
           <button
@@ -1594,9 +1576,7 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
               <div className="space-y-3">
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-white/60 font-bold">Step 3 of 3: Ride In Progress</span>
-                  <span className="text-emerald-400 font-extrabold">
-                    Fare: GH₵ {activeDispatch.fareAmount.toFixed(2)}
-                  </span>
+                  <span className="text-emerald-400 font-extrabold">Fare-Free Pilot</span>
                 </div>
 
                 <button
@@ -1611,7 +1591,7 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
                   }}
                 >
                   <CheckCircle2 className="w-5 h-5" />
-                  <span>Complete Trip &amp; Collect GH₵ {activeDispatch.fareAmount.toFixed(2)}</span>
+                  <span>Complete Trip</span>
                 </button>
               </div>
             )}
@@ -1675,16 +1655,6 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
                   </div>
                   <h3 className="text-lg font-black text-white mt-0.5">Incoming Trip Request</h3>
                 </div>
-              </div>
-
-              {/* Fare Badge */}
-              <div className="text-right">
-                <span className="text-2xl font-black text-amber-300">
-                  GH₵ {activeDispatch.fareAmount.toFixed(2)}
-                </span>
-                <p className="text-[10px] font-bold text-white/50 uppercase tracking-wider">
-                  {activeDispatch.paymentMethod === 'cash' ? '💵 Cash Trip' : '📱 MoMo Pay'}
-                </p>
               </div>
             </div>
 
@@ -1760,7 +1730,8 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
                 id="dd-dispatch-accept-btn"
                 type="button"
                 onClick={handleAcceptDispatch}
-                className="w-full h-16 rounded-2xl font-black text-base sm:text-lg transition-all active:scale-[0.98] flex items-center justify-center gap-3 cursor-pointer select-none shadow-[0_8px_32px_rgba(250,204,21,0.5),0_0_20px_rgba(34,197,94,0.3)] relative overflow-hidden group"
+                disabled={acceptingDispatch}
+                className="w-full h-16 rounded-2xl font-black text-base sm:text-lg transition-all active:scale-[0.98] disabled:opacity-60 flex items-center justify-center gap-3 cursor-pointer select-none shadow-[0_8px_32px_rgba(250,204,21,0.5),0_0_20px_rgba(34,197,94,0.3)] relative overflow-hidden group"
                 style={{
                   background: 'linear-gradient(135deg, #FACC15 0%, #22C55E 100%)',
                   color: '#020617',
@@ -1770,7 +1741,7 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
                   <Check className="w-5 h-5 text-slate-950 stroke-[3]" />
                 </div>
                 <span className="tracking-wide uppercase font-black">
-                  ACCEPT TRIP · GH₵ {activeDispatch.fareAmount.toFixed(2)}
+                  {acceptingDispatch ? 'ACCEPTING…' : 'ACCEPT TRIP'}
                 </span>
                 <ArrowRight className="w-5 h-5 ml-1 transition-transform group-hover:translate-x-1" />
               </button>
