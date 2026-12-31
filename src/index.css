@@ -42,3 +42,14 @@
     #fef9c3 100%   /* yellow-100   – light yellow */
   );
 }
+
+/* Hide scrollbars cleanly on horizontal pill strips and mobile bottom sheets */
+.no-scrollbar,
+.scrollbar-none {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar,
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}

@@ -1249,11 +1249,11 @@ export const PassengerMapScreen: React.FC<PassengerMapScreenProps> = ({
                 </div>
               </div>
 
-              {/* Fare + actions */}
+              {/* 4-Digit Ride PIN + actions (fare-free pilot) */}
               <div className="flex items-center gap-3">
                 <div className="flex-1">
-                  <p className="text-[10px] text-white/40 font-semibold">Estimated fare</p>
-                  <p className="text-lg font-black text-white">GH₵ {activeRide.fare.toFixed(2)}</p>
+                  <p className="text-[10px] text-white/40 font-semibold">Share PIN with rider at pickup</p>
+                  <p className="text-lg font-black tracking-[0.22em]" style={{ color: YELLOW }}>{activeRide.helmetPin}</p>
                 </div>
                 <button onClick={() => setActiveTab('route')}
                   className="px-4 py-2.5 rounded-2xl font-black text-xs transition-all active:scale-95"
@@ -1785,11 +1785,6 @@ export const PassengerMapScreen: React.FC<PassengerMapScreenProps> = ({
             {
               icon: '🔔', label: 'Notifications', sub: notifSettings.push || notifSettings.sms ? 'Alerts on' : 'Alerts off',
               onClick: () => setShowNotif(true),
-            },
-            {
-              icon: '💳', label: 'Payment Methods',
-              sub: paymentMethod.phone ? `${paymentMethod.label} · ${paymentMethod.phone.slice(-4).padStart(paymentMethod.phone.length, '•')}` : 'Add MoMo / Vodafone Cash',
-              onClick: () => { setPaymentInput(paymentMethod.phone); setShowPayment(true); },
             },
             {
               icon: '📍', label: 'Saved Places', sub: `${savedPlaces.length} place${savedPlaces.length !== 1 ? 's' : ''} saved`,

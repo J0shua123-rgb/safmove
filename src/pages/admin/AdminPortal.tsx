@@ -2087,7 +2087,6 @@ export const AdminPortal: React.FC<AdminPortalPageProps> = ({ onBackToHome }) =>
       { id: 'verifications', label: 'Driver Verification', icon: ClipboardList, badge: pendingCount },
       { id: 'fleet', label: 'Live Operations', icon: Bike },
       { id: 'safety', label: 'SOS & Incidents', icon: AlertTriangle, badge: sosCount },
-      { id: 'financials', label: 'Financials & MoMo', icon: DollarSign, tag: 'Soon' },
       { id: 'directory', label: 'User & Driver Directory', icon: Users, badge: newPassengerCount },
     ];
 

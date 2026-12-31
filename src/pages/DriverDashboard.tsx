@@ -875,7 +875,7 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
               tripDuration: `${trip.estDurationMinutes || 8} mins`,
               fareAmount: Number(trip.fare_amount || trip.fareGHS || 15.0),
               paymentMethod: trip.paymentMethod === 'momo' ? 'momo' : 'cash',
-              tripPin: trip.liveShareToken || '4022',
+              tripPin: trip.start_pin || trip.liveShareToken || '',
               serviceType: 'okada',
               hasHelmets: true,
             };
@@ -1284,47 +1284,40 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
           </button>
         </div>
 
-        {/* ── REDESIGNED CLEAN GLASSMORPHIC METRICS CARDS ─────────────────────── */}
-        <div className="grid grid-cols-4 gap-2 w-full max-w-md mx-auto">
+        {/* ── COMPACT 3-COLUMN METRICS BAR (hidden during active trips) ────────── */}
+        {rideStage === 'idle' && (
+        <div className="grid grid-cols-3 gap-2 w-full max-w-md mx-auto">
           <div
-            className="rounded-2xl p-2.5 text-center flex flex-col items-center justify-center shadow-lg"
+            className="rounded-2xl p-2 text-center flex flex-col items-center justify-center shadow-lg"
             style={glassBright}
           >
-            <span className="text-[9px] font-black uppercase text-white/40 tracking-wider">Today</span>
-            <span className="text-lg font-black text-white mt-0.5">{completedTrips}</span>
-            <span className="text-[10px] font-bold text-white/60">Trips</span>
+            <span className="text-[9px] font-black uppercase text-white/40 tracking-wider">Trips</span>
+            <span className="text-base font-black text-white mt-0.5">{completedTrips}</span>
+            <span className="text-[10px] font-bold text-white/50">Today</span>
           </div>
 
           <div
-            className="rounded-2xl p-2.5 text-center flex flex-col items-center justify-center shadow-lg"
+            className="rounded-2xl p-2 text-center flex flex-col items-center justify-center shadow-lg"
             style={glassBright}
           >
             <span className="text-[9px] font-black uppercase text-white/40 tracking-wider">Rating</span>
-            <span className="text-lg font-black text-yellow-400 mt-0.5 flex items-center gap-0.5">
+            <span className="text-base font-black text-yellow-400 mt-0.5 flex items-center gap-0.5">
               <Star className="w-3.5 h-3.5 fill-yellow-400 text-yellow-400" />
-              {driverRating.toFixed(2)}
+              {driverRating.toFixed(1)}
             </span>
-            <span className="text-[10px] font-bold text-emerald-400">Top Tier</span>
+            <span className="text-[10px] font-bold text-emerald-400">Verified</span>
           </div>
 
           <div
-            className="rounded-2xl p-2.5 text-center flex flex-col items-center justify-center shadow-lg"
-            style={glassBright}
-          >
-            <span className="text-[9px] font-black uppercase text-white/40 tracking-wider">Earned</span>
-            <span className="text-lg font-black text-amber-300 mt-0.5">GH₵{todayEarnings.toFixed(0)}</span>
-            <span className="text-[10px] font-bold text-white/60">Cash+MoMo</span>
-          </div>
-
-          <div
-            className="rounded-2xl p-2.5 text-center flex flex-col items-center justify-center shadow-lg"
+            className="rounded-2xl p-2 text-center flex flex-col items-center justify-center shadow-lg"
             style={glassBright}
           >
             <span className="text-[9px] font-black uppercase text-white/40 tracking-wider">Online</span>
-            <span className="text-lg font-black text-emerald-400 mt-0.5">{formattedOnlineHours}</span>
-            <span className="text-[10px] font-bold text-white/60">Shift</span>
+            <span className="text-base font-black text-emerald-400 mt-0.5">{formattedOnlineHours}</span>
+            <span className="text-[10px] font-bold text-white/50">Shift</span>
           </div>
         </div>
+        )}
 
         {/* ── ASHAIMAN HOTSPOT DEMAND SELECTOR (When online & idle) ─────────────── */}
         {isOnline && rideStage === 'idle' && (
@@ -1522,15 +1515,8 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
                     <label className="text-xs font-bold text-white/60">
-                      Enter Passenger 4-Digit Ride PIN
+                      Ask passenger for their 4-digit Ride PIN
                     </label>
-                    <button
-                      type="button"
-                      onClick={() => setEnteredPin(activeDispatch.tripPin)}
-                      className="text-[11px] font-extrabold text-yellow-400 hover:underline cursor-pointer"
-                    >
-                      Auto-fill PIN ({activeDispatch.tripPin})
-                    </button>
                   </div>
 
                   <input
@@ -1804,12 +1790,12 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
                 <p className="text-lg font-black text-white mt-0.5">{completedTrips}</p>
               </div>
               <div className="text-center p-2 rounded-xl bg-white/[0.03]">
-                <p className="text-[10px] uppercase font-bold text-white/40">Earnings</p>
-                <p className="text-lg font-black text-amber-300 mt-0.5">GH₵{todayEarnings.toFixed(0)}</p>
+                <p className="text-[10px] uppercase font-bold text-white/40">Online</p>
+                <p className="text-lg font-black text-emerald-400 mt-0.5">{formattedOnlineHours}</p>
               </div>
               <div className="text-center p-2 rounded-xl bg-white/[0.03]">
                 <p className="text-[10px] uppercase font-bold text-white/40">Rating</p>
-                <p className="text-lg font-black text-emerald-400 mt-0.5">4.95 ★</p>
+                <p className="text-lg font-black text-yellow-400 mt-0.5">{driverRating.toFixed(1)} ★</p>
               </div>
             </div>
           </div>
@@ -1858,8 +1844,8 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
                     </span>
                     <span className="text-xs text-white/50 font-bold">{trip.time}</span>
                   </div>
-                  <span className="text-base font-black text-amber-300">
-                    GH₵ {trip.fare.toFixed(2)}
+                  <span className="text-xs font-black text-white/60 uppercase tracking-wider">
+                    Free Pilot
                   </span>
                 </div>
 
@@ -2103,7 +2089,7 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
   return (
     <div
       id="driver-dashboard-screen"
-      className="min-h-screen h-screen flex flex-col select-none relative overflow-hidden"
+      className="h-[100dvh] w-full flex flex-col select-none relative overflow-hidden"
       style={{
         background: DARK_BG,
         fontFamily: "'Plus Jakarta Sans','Inter',sans-serif",
@@ -2222,29 +2208,21 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
               </p>
             </div>
 
-            {/* Collected Fare Summary */}
+            {/* Free Pilot Trip Summary */}
             <div
               className="p-4 rounded-2xl border space-y-2 text-left"
               style={{
-                background: 'rgba(250,204,21,0.08)',
-                borderColor: 'rgba(250,204,21,0.25)',
+                background: 'rgba(16,185,129,0.08)',
+                borderColor: 'rgba(16,185,129,0.28)',
               }}
             >
               <div className="flex items-center justify-between text-xs text-white/60">
-                <span>Trip Fare:</span>
-                <span className="text-white font-bold">GH₵ {activeDispatch.fareAmount.toFixed(2)}</span>
+                <span>Trip Status:</span>
+                <span className="text-emerald-400 font-extrabold uppercase">Completed</span>
               </div>
               <div className="flex items-center justify-between text-xs text-white/60">
-                <span>Payment Mode:</span>
-                <span className="text-emerald-400 font-bold uppercase">
-                  {activeDispatch.paymentMethod}
-                </span>
-              </div>
-              <div className="pt-2 border-t border-white/10 flex items-center justify-between">
-                <span className="text-xs font-black text-white">Total Collected:</span>
-                <span className="text-xl font-black text-yellow-400">
-                  GH₵ {activeDispatch.fareAmount.toFixed(2)}
-                </span>
+                <span>Pilot Mode:</span>
+                <span className="text-yellow-400 font-bold">Free-First Dispatch</span>
               </div>
             </div>
 
