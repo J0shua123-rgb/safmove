@@ -320,74 +320,108 @@ export const PassengerRegister: React.FC<PassengerRegisterProps> = ({ onRegister
       const profile = buildProfile();
 
       if (supabase) {
-        // ── 1. Update auth user metadata ────────────────────────────────────
-        const authUpdatePayload: Parameters<typeof supabase.auth.updateUser>[0] = {
-          data: {
-            full_name:              fullName.trim(),
-            username:               profile.username,
-            phone:                  formatPhone(phone),
-            role:                   'passenger',
-            emergency_contact_name: emergencyName.trim(),
-            emergency_contact_phone: formatPhone(emergencyPhone),
-          },
+        const formattedPhone = formatPhone(phone);
+        const normalizedEmail = email.trim().toLowerCase();
+        const phoneDigits = formattedPhone.replace(/\D/g, '');
+        const authEmail = normalizedEmail || `${phoneDigits}@passenger.safmove.app`;
+
+        const userMeta = {
+          full_name:               fullName.trim(),
+          username:                profile.username,
+          phone:                   formattedPhone,
+          role:                    'passenger',
+          emergency_contact_name:  emergencyName.trim(),
+          emergency_contact_phone: formatPhone(emergencyPhone),
         };
-        if (email.trim()) {
-          authUpdatePayload.email    = email.trim();
-          authUpdatePayload.password = password;
-        }
-        try {
-          await supabase.auth.updateUser(authUpdatePayload);
-        } catch (authErr) {
-          // non-fatal — proceed even if auth metadata update fails
-          console.warn('[PassengerRegister] auth.updateUser warning:', authErr);
+
+        // ── 1. Ensure an active Supabase Auth session exists before writing to RLS-protected tables ──
+        let { data: { session } } = await supabase.auth.getSession();
+        let authUser = session?.user ?? null;
+
+        if (!authUser) {
+          const { data: signUpData, error: signUpError } = await supabase.auth.signUp({
+            email: authEmail,
+            password,
+            options: { data: userMeta },
+          });
+
+          if (signUpError) {
+            const msg = (signUpError.message || '').toLowerCase();
+            if (msg.includes('already registered') || msg.includes('already exists')) {
+              const { data: signInData, error: signInError } = await supabase.auth.signInWithPassword({
+                email: authEmail,
+                password,
+              });
+              if (signInError || !signInData.user) {
+                throw new Error('This email or phone is already registered. Please sign in instead or check your password.');
+              }
+              authUser = signInData.user;
+              session = signInData.session;
+            } else {
+              throw new Error(`Account creation failed: ${signUpError.message}`);
+            }
+          } else {
+            authUser = signUpData.user;
+            session = signUpData.session;
+          }
+        } else {
+          // Existing OTP-verified session — attach credentials & metadata
+          const authUpdatePayload: Parameters<typeof supabase.auth.updateUser>[0] = {
+            data: userMeta,
+          };
+          if (normalizedEmail) {
+            authUpdatePayload.email = normalizedEmail;
+            authUpdatePayload.password = password;
+          }
+          try {
+            await supabase.auth.updateUser(authUpdatePayload);
+          } catch (authErr) {
+            console.warn('[PassengerRegister] auth.updateUser warning:', authErr);
+          }
         }
 
-        // ── 2. Upsert into public.passengers (prevent duplicates by user_id or email) ──
-        const { data: { user } } = await supabase.auth.getUser();
-        const userId = user?.id ?? profile.id;
-        const normalizedEmail = email.trim().toLowerCase() || null;
+        if (!authUser) {
+          throw new Error('Could not establish an authenticated account. Please try again.');
+        }
 
+        // Update local profile ID to match the real Supabase Auth UID
+        profile.id = authUser.id;
+
+        if (!session) {
+          throw new Error(
+            'Account created! Please confirm your email link, then sign in to finish setting up your profile.'
+          );
+        }
+
+        // ── 2. Upsert into public.profiles (backing table for public.passengers view) ──
         const passengerPayload: Record<string, unknown> = {
-          user_id:      userId,
+          user_id:      authUser.id,
           full_name:    fullName.trim(),
           username:     profile.username,
-          phone_number: formatPhone(phone),
-          email:        normalizedEmail,
+          phone_number: formattedPhone,
+          email:        normalizedEmail || authEmail,
         };
 
-        let existingPassengerId: string | null = null;
-        const { data: byUser } = await supabase
-          .from('passengers')
+        const { data: existingProfile } = await supabase
+          .from('profiles')
           .select('id')
-          .eq('user_id', userId)
-          .limit(1)
+          .eq('id', authUser.id)
           .maybeSingle();
-        if (byUser?.id) existingPassengerId = String(byUser.id);
 
-        if (!existingPassengerId && normalizedEmail) {
-          const { data: byEmail } = await supabase
-            .from('passengers')
-            .select('id')
-            .eq('email', normalizedEmail)
-            .limit(1)
-            .maybeSingle();
-          if (byEmail?.id) existingPassengerId = String(byEmail.id);
-        }
-
-        const { error: passengerError } = existingPassengerId
+        const { error: passengerError } = existingProfile
           ? await supabase
-              .from('passengers')
+              .from('profiles')
               .update(passengerPayload)
-              .eq('id', existingPassengerId)
+              .eq('id', authUser.id)
           : await supabase
-              .from('passengers')
-              .insert({ id: userId, ...passengerPayload });
+              .from('profiles')
+              .insert({ id: authUser.id, ...passengerPayload });
 
         if (passengerError) {
-          console.error('[PassengerRegister] public.passengers sync failed:', passengerError);
+          console.error('[PassengerRegister] public.profiles sync failed:', passengerError);
           throw new Error(`Could not save passenger profile: ${passengerError.message}`);
         } else {
-          console.log('[PassengerRegister] public.passengers synced for user_id:', userId);
+          console.log('[PassengerRegister] public.profiles synced for user_id:', authUser.id);
         }
       }
 
