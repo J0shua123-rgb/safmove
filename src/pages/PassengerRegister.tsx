@@ -204,10 +204,18 @@ export const PassengerRegister: React.FC<PassengerRegisterProps> = ({ onRegister
   // ── Completed profile after Step 2 (passed to Step 3) ────────────────────
   const [pendingProfile, setPendingProfile] = useState<UserProfile | null>(null);
 
+  const sanitizeUsername = (raw: string) =>
+    raw
+      .replace(/^@+/, '')
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, '_')
+      .replace(/[^a-z0-9_]/g, '');
+
   const buildProfile = (overrides: Partial<UserProfile> = {}): UserProfile => ({
     id: `pax_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    username: username.trim().replace(/^@/, '') ||
-              fullName.toLowerCase().replace(/\s+/g, '_').slice(0, 20) ||
+    username: sanitizeUsername(username) ||
+              sanitizeUsername(fullName).slice(0, 20) ||
               'safmove_user',
     fullName:  fullName.trim(),
     phone:     formatPhone(phone),
@@ -303,9 +311,10 @@ export const PassengerRegister: React.FC<PassengerRegisterProps> = ({ onRegister
     e.preventDefault();
     setError('');
 
-    if (!username.trim()) { setError('Please choose a username.');      return; }
-    if (username.replace(/^@/, '').length < 3) {
-      setError('Username must be at least 3 characters.');              return;
+    const cleanedUsername = sanitizeUsername(username);
+    if (!cleanedUsername) { setError('Please choose a username.');      return; }
+    if (cleanedUsername.length < 3) {
+      setError('Username must be at least 3 characters (letters, numbers, underscores).'); return;
     }
     if (!password)        { setError('Please create a password.');      return; }
     if (password.length < 6) {
@@ -682,7 +691,7 @@ export const PassengerRegister: React.FC<PassengerRegisterProps> = ({ onRegister
             placeholder="@kwamemensah"
             prefix="@"
             value={username.replace(/^@/, '')}
-            onChange={(v) => setUsername(v.replace(/^@/, ''))}
+            onChange={(v) => setUsername(sanitizeUsername(v))}
             required
             autoComplete="username"
           />

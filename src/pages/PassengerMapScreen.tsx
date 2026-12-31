@@ -228,6 +228,78 @@ export const PassengerMapScreen: React.FC<PassengerMapScreenProps> = ({
     setLocalProfile(propProfile ?? getLocalPassengerProfile());
   }, [propProfile]);
 
+  // Real passenger trip stats (never hardcoded)
+  const [tripStats, setTripStats] = useState<{ count: number; rating: string }>({ count: 0, rating: '—' });
+
+  // Re-fetch fresh passenger profile + real trip stats from Supabase on mount & window focus
+  const refreshPassengerFromDb = useCallback(async () => {
+    if (!isSupabaseConfigured || !supabase) return;
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      const uid = user?.id || localProfile?.id;
+      if (!uid) return;
+
+      const [profRes, tripsRes] = await Promise.all([
+        supabase
+          .from('profiles')
+          .select('id, user_id, full_name, username, phone_number, email, avatar_url')
+          .eq('id', uid)
+          .maybeSingle(),
+        supabase
+          .from('trips')
+          .select('id, status, rating, passengerRating', { count: 'exact' })
+          .eq('user_id', uid)
+          .eq('status', 'completed'),
+      ]);
+
+      if (!profRes.error && profRes.data) {
+        const row: any = profRes.data;
+        setLocalProfile(prev => {
+          const merged: UserProfile = {
+            ...(prev || {
+              id: uid,
+              username: 'safmove_user',
+              fullName: 'Passenger',
+              phone: '',
+              role: 'user' as const,
+              trustedContactName: '',
+              trustedContactPhone: '',
+              createdAt: new Date().toISOString(),
+            }),
+            id: String(row.id || uid),
+            fullName: row.full_name || prev?.fullName || 'Passenger',
+            username: row.username || prev?.username || 'safmove_user',
+            phone: row.phone_number || prev?.phone || '',
+            email: row.email || prev?.email,
+            avatarUrl: row.avatar_url || prev?.avatarUrl,
+          };
+          saveLocalPassengerProfile(merged);
+          return merged;
+        });
+      }
+
+      if (!tripsRes.error) {
+        const count = typeof tripsRes.count === 'number' ? tripsRes.count : (tripsRes.data?.length || 0);
+        const rated = (tripsRes.data || [])
+          .map((t: any) => Number(t.passengerRating ?? t.rating))
+          .filter((n: number) => Number.isFinite(n) && n > 0);
+        const avg = rated.length > 0
+          ? `${(rated.reduce((a: number, b: number) => a + b, 0) / rated.length).toFixed(1)} ★`
+          : (count > 0 ? '5.0 ★' : '—');
+        setTripStats({ count, rating: avg });
+      }
+    } catch {
+      // Ignore transient network errors while offline
+    }
+  }, [localProfile?.id]);
+
+  useEffect(() => {
+    refreshPassengerFromDb();
+    const onFocus = () => { refreshPassengerFromDb(); };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [refreshPassengerFromDb]);
+
   const isAuthenticated = Boolean(localProfile?.id);
 
   const displayName   = isAuthenticated ? (localProfile?.fullName || userName || 'Passenger') : 'Guest Explorer';
@@ -654,60 +726,51 @@ export const PassengerMapScreen: React.FC<PassengerMapScreenProps> = ({
         const effectiveUserId = user?.id || localProfile?.id;
         const effectiveEmail = (user?.email || localProfile?.email || '').trim().toLowerCase() || null;
 
+        const cleanedUsername = updated.username
+          ? updated.username.replace(/^@+/, '').trim().toLowerCase().replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, '')
+          : null;
         const updatePayload: Record<string, unknown> = {
           full_name:    updated.fullName,
-          username:     updated.username || null,
+          username:     cleanedUsername,
           phone_number: updated.phone || null,
         };
         if (effectiveEmail) updatePayload.email = effectiveEmail;
         if (finalAvatarUrl !== undefined) updatePayload.avatar_url = finalAvatarUrl;
 
-        // 1. Try to find existing row by user_id first, then email
-        let existingId: string | null = null;
+        // Single source of truth: public.profiles (backing table for public.passengers view)
         if (effectiveUserId) {
-          const { data: byUser } = await supabase
-            .from('passengers')
+          const { data: existingProf } = await supabase
+            .from('profiles')
             .select('id')
-            .eq('user_id', effectiveUserId)
-            .limit(1)
+            .eq('id', effectiveUserId)
             .maybeSingle();
-          if (byUser?.id) existingId = String(byUser.id);
-        }
-        if (!existingId && effectiveEmail) {
-          const { data: byEmail } = await supabase
-            .from('passengers')
-            .select('id')
-            .eq('email', effectiveEmail)
-            .limit(1)
-            .maybeSingle();
-          if (byEmail?.id) existingId = String(byEmail.id);
-        }
 
-        if (existingId) {
-          const { data: updatedRow, error: updErr } = await supabase
-            .from('passengers')
-            .update({
-              ...updatePayload,
-              ...(effectiveUserId ? { user_id: effectiveUserId } : {}),
-            })
-            .eq('id', existingId)
-            .select('id')
-            .maybeSingle();
-          if (updErr) throw updErr;
-          if (!updatedRow) {
-            throw new Error('Could not update passenger profile (0 rows matched — check RLS UPDATE policy on public.passengers).');
+          if (existingProf?.id) {
+            const { data: updatedRow, error: updErr } = await supabase
+              .from('profiles')
+              .update({
+                ...updatePayload,
+                user_id: effectiveUserId,
+              })
+              .eq('id', effectiveUserId)
+              .select('id')
+              .maybeSingle();
+            if (updErr) throw updErr;
+            if (!updatedRow) {
+              throw new Error('Could not update passenger profile (0 rows matched — check RLS UPDATE policy on public.profiles).');
+            }
+            supabaseSaved = true;
+          } else {
+            const { error: insErr } = await supabase
+              .from('profiles')
+              .insert({
+                id: effectiveUserId,
+                user_id: effectiveUserId,
+                ...updatePayload,
+              });
+            if (insErr) throw insErr;
+            supabaseSaved = true;
           }
-          supabaseSaved = true;
-        } else if (effectiveUserId) {
-          const { error: insErr } = await supabase
-            .from('passengers')
-            .insert({
-              id: effectiveUserId,
-              user_id: effectiveUserId,
-              ...updatePayload,
-            });
-          if (insErr) throw insErr;
-          supabaseSaved = true;
         }
 
         // Also keep Supabase Auth user_metadata in sync
@@ -1688,7 +1751,7 @@ export const PassengerMapScreen: React.FC<PassengerMapScreenProps> = ({
           {isAuthenticated ? (
             <>
               <div className="flex gap-12 text-center pt-1 justify-center">
-                {[{ label: 'Trips', value: '24' }, { label: 'Rating', value: '4.9 ★' }].map(({ label, value }) => (
+                {[{ label: 'Trips', value: String(tripStats.count) }, { label: 'Rating', value: tripStats.rating }].map(({ label, value }) => (
                   <div key={label} className="min-w-[72px]">
                     <p className="text-base font-extrabold text-white">{value}</p>
                     <p className="text-[10px] text-white/40 font-semibold uppercase tracking-wider">{label}</p>

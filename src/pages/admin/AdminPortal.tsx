@@ -1248,6 +1248,7 @@ function UserDriverDirectory({ onToast }: { onToast: (msg: string, type: 'succes
     status: 'pending' as DriverProfile['status'],
   });
   const [savingDrv, setSavingDrv] = useState(false);
+  const [paxSaveError, setPaxSaveError] = useState<string | null>(null);
 
   const loadDirectory = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -1257,7 +1258,7 @@ function UserDriverDirectory({ onToast }: { onToast: (msg: string, type: 'succes
         const [drRes, paxRes] = await withTimeout(
           Promise.all([
             supabase.from('drivers').select('*').order('registeredAt', { ascending: false }).range(0, 199),
-            supabase.from('passengers').select('*').range(0, 199),
+            supabase.from('profiles').select('*').range(0, 199),
           ]),
           10_000,
           'Directory fetch'
@@ -1307,6 +1308,7 @@ function UserDriverDirectory({ onToast }: { onToast: (msg: string, type: 'succes
   );
 
   const openEditPassenger = (pax: DirectoryPassenger) => {
+    setPaxSaveError(null);
     setEditingPassenger(pax);
     setPaxForm({
       full_name: pax.full_name || '',
@@ -1320,23 +1322,31 @@ function UserDriverDirectory({ onToast }: { onToast: (msg: string, type: 'succes
     e.preventDefault();
     if (!editingPassenger) return;
     setSavingPax(true);
+    setPaxSaveError(null);
     try {
+      const cleanedUsername = paxForm.username
+        .replace(/^@+/, '')
+        .trim()
+        .toLowerCase()
+        .replace(/\s+/g, '_')
+        .replace(/[^a-z0-9_]/g, '');
       const payload = {
         full_name: paxForm.full_name.trim(),
-        username: paxForm.username.trim() || null,
+        username: cleanedUsername || null,
         phone_number: paxForm.phone_number.trim() || null,
         email: paxForm.email.trim().toLowerCase() || null,
       };
       if (isSupabaseConfigured && supabase) {
+        // Update public.profiles directly (single source of truth behind public.passengers view)
         const { data: updatedRow, error } = await supabase
-          .from('passengers')
+          .from('profiles')
           .update(payload)
           .eq('id', editingPassenger.id)
           .select('*')
           .maybeSingle();
         if (error) throw error;
         if (!updatedRow) {
-          throw new Error('Update matched 0 rows. Check admin RLS UPDATE policy on public.passengers.');
+          throw new Error('Update matched 0 rows. Check admin RLS UPDATE policy on public.profiles.');
         }
         setPassengers(prev => prev.map(p => (p.id === editingPassenger.id ? { ...p, ...updatedRow } : p)));
       } else {
@@ -1345,7 +1355,9 @@ function UserDriverDirectory({ onToast }: { onToast: (msg: string, type: 'succes
       onToast(`✅ Passenger "${payload.full_name || 'Account'}" updated`, 'success');
       setEditingPassenger(null);
     } catch (err: any) {
-      onToast(`Failed to update passenger: ${err?.message ?? 'unknown error'}`, 'error');
+      const msg = err?.message ?? 'unknown error';
+      setPaxSaveError(msg);
+      onToast(`Failed to update passenger: ${msg}`, 'error');
     } finally {
       setSavingPax(false);
     }
@@ -1646,9 +1658,14 @@ function UserDriverDirectory({ onToast }: { onToast: (msg: string, type: 'succes
       )}
 
       {/* Edit Passenger Modal */}
-      <Modal open={!!editingPassenger} onClose={() => setEditingPassenger(null)} title='Edit Passenger'>
+      <Modal open={!!editingPassenger} onClose={() => { setEditingPassenger(null); setPaxSaveError(null); }} title='Edit Passenger'>
         {editingPassenger && (
           <form onSubmit={handleSavePassenger} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            {paxSaveError && (
+              <div style={{ background: 'rgba(239,68,68,0.12)', border: '1px solid rgba(239,68,68,0.35)', borderRadius: 10, padding: '10px 12px', color: '#FCA5A5', fontSize: 12, fontWeight: 600 }}>
+                {paxSaveError}
+              </div>
+            )}
             {[
               { label: 'Full Name', key: 'full_name' as const, type: 'text', placeholder: 'e.g. Aba Tetteh', required: true },
               { label: 'Username', key: 'username' as const, type: 'text', placeholder: 'e.g. aba_tetteh', required: false },

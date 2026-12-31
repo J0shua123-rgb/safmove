@@ -183,14 +183,41 @@ function AppContent() {
           }
         }
 
-        // Passenger user: land directly in PassengerMapScreen
+        // Passenger user: fetch real profile from public.profiles first (source of truth for public.passengers)
+        let dbProfile: any = null;
+        if (supabase) {
+          try {
+            const { data } = await Promise.race([
+              supabase
+                .from('profiles')
+                .select('full_name, username, phone_number, email, avatar_url')
+                .eq('id', userId)
+                .maybeSingle(),
+              new Promise<{ data: null }>((_, reject) =>
+                setTimeout(() => reject(new Error('Profile fetch timeout')), 5000)
+              ),
+            ]);
+            dbProfile = data;
+          } catch {
+            // Fall back to user_metadata if offline/timed out
+          }
+        }
+
         const passenger: UserProfile = {
           id: userId,
-          username: session.user.email?.split('@')[0] || 'passenger',
-          fullName: session.user.user_metadata?.full_name || session.user.email?.split('@')[0] || 'Daniel',
-          phone: session.user.user_metadata?.phone || '',
-          email: session.user.email || '',
-          avatarUrl: session.user.user_metadata?.avatar_url || '',
+          username:
+            dbProfile?.username ||
+            session.user.user_metadata?.username ||
+            session.user.email?.split('@')[0] ||
+            'passenger',
+          fullName:
+            dbProfile?.full_name ||
+            session.user.user_metadata?.full_name ||
+            session.user.email?.split('@')[0] ||
+            'Passenger',
+          phone: dbProfile?.phone_number || session.user.user_metadata?.phone || '',
+          email: dbProfile?.email || session.user.email || '',
+          avatarUrl: dbProfile?.avatar_url || session.user.user_metadata?.avatar_url || '',
           role: 'user',
           trustedContactName: '',
           trustedContactPhone: '',
