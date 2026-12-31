@@ -178,3 +178,14 @@ CREATE POLICY "Users and admins can update profiles"
   TO authenticated
   USING (id::text = auth.uid()::text OR public.is_admin())
   WITH CHECK (id::text = auth.uid()::text OR public.is_admin());
+
+-- Ensure Realtime broadcasts new passenger sign-ups to AdminPortal
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_publication_tables
+    WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'profiles'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.profiles;
+  END IF;
+END $$;

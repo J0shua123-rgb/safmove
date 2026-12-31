@@ -111,6 +111,10 @@ function isValidGhanaCard(card: string): boolean {
   return /^GHA-\d{9}-\d$/.test(card || '');
 }
 
+function isDriverOnline(d: DriverProfile): boolean {
+  return d.isOnline === true || (d as any).is_online === true;
+}
+
 function getStatusColor(status: string): string {
   const map: Record<string, string> = {
     pending: '#F59E0B',
@@ -598,7 +602,7 @@ function LiveOperations(_props: { onToast: (msg: string, type: 'success' | 'erro
         const hubOnlineDrivers = allDrivers.filter(
           dr =>
             dr.status === 'approved' &&
-            dr.isOnline &&
+            isDriverOnline(dr) &&
             (dr.currentZone || '').toLowerCase().includes(hubKeyword)
         );
         // Trips: in_progress or requested, pickup or dropoff near hub
@@ -710,7 +714,7 @@ function LiveOperations(_props: { onToast: (msg: string, type: 'success' | 'erro
   const loading = initialLoading;
 
   const approvedDrivers = drivers.filter(d => d.status === 'approved');
-  const onlineDrivers = approvedDrivers.filter(d => d.isOnline);
+  const onlineDrivers = approvedDrivers.filter(isDriverOnline);
   const activeTrips = trips.filter(t => t.status === 'in_progress');
   const activeSosCount = sosAlerts.filter(a => a.status === 'active').length;
   const demandColor = (d: HubStats['demand']) => d === 'Surge' ? DANGER : d === 'High' ? ACCENT : d === 'Normal' ? SUCCESS : '#64748B';
@@ -1435,9 +1439,9 @@ function UserDriverDirectory({ onToast }: { onToast: (msg: string, type: 'succes
                         </div>
                         <div>
                           <div style={{ color: '#F1F5F9', fontWeight: 700 }}>{driver.fullName}</div>
-                          <div style={{ color: '#64748B', fontSize: 11, display: 'flex', alignItems: 'center', gap: 4 }}>
-                            <span style={{ width: 6, height: 6, borderRadius: '50%', background: driver.isOnline ? SUCCESS : '#475569', display: 'inline-block' }} />
-                            {driver.isOnline ? 'Online' : 'Offline'}
+                          <div style={{ color: isDriverOnline(driver) ? SUCCESS : '#64748B', fontSize: 11, fontWeight: isDriverOnline(driver) ? 700 : 500, display: 'flex', alignItems: 'center', gap: 4 }}>
+                            <span style={{ width: 6, height: 6, borderRadius: '50%', background: isDriverOnline(driver) ? SUCCESS : '#475569', display: 'inline-block' }} />
+                            {isDriverOnline(driver) ? 'Online' : 'Offline'}
                           </div>
                         </div>
                       </div>
@@ -1580,6 +1584,8 @@ export const AdminPortal: React.FC<AdminPortalPageProps> = ({ onBackToHome }) =>
   const [pendingCount, setPendingCount] = useState(0);
   const [sosCount, setSosCount] = useState(0);
   const [onlineCount, setOnlineCount] = useState(0);
+  const [newPassengerCount, setNewPassengerCount] = useState(0);
+  const knownPassengerIdsRef = useRef<Set<string> | null>(null);
   const [toast, setToast] = useState<{ msg: string; type: 'success' | 'error' | 'info' } | null>(null);
 
   const showToast = useCallback((msg: string, type: 'success' | 'error' | 'info') => {
@@ -1600,14 +1606,51 @@ export const AdminPortal: React.FC<AdminPortalPageProps> = ({ onBackToHome }) =>
   // Live clock
   useEffect(() => { const tick = setInterval(() => setClock(new Date()), 1000); return () => clearInterval(tick); }, []);
 
-  // Badge counts
+  // Badge counts + real-time / polled new-passenger notifications
   useEffect(() => {
     if (authState !== 'authenticated') return;
+
+    const notifyPassenger = (row: any) => {
+      if (!row || row.is_admin === true) return;
+      const id = String(row.id || '');
+      if (!id) return;
+      if (knownPassengerIdsRef.current && knownPassengerIdsRef.current.has(id)) return;
+      if (!knownPassengerIdsRef.current) knownPassengerIdsRef.current = new Set();
+      knownPassengerIdsRef.current.add(id);
+      const paxName = row.full_name || row.username || row.email || 'New passenger';
+      showToast(`👤 New passenger registered: ${paxName}`, 'info');
+      setNewPassengerCount(c => c + 1);
+    };
+
     const update = async () => {
       const [d, s] = await Promise.all([SafMoveAPI.getDrivers(), SafMoveAPI.getSOSAlerts()]);
       setPendingCount(d.filter((dr: DriverProfile) => dr.status === 'pending').length);
       setSosCount(s.filter((a: SOSAlert) => a.status === 'active').length);
-      setOnlineCount(d.filter((dr: DriverProfile) => dr.isOnline && dr.status === 'approved').length);
+      setOnlineCount(d.filter((dr: DriverProfile) => isDriverOnline(dr) && dr.status === 'approved').length);
+
+      // Also poll public.profiles so new passenger alerts work even if Realtime isn't enabled on profiles
+      if (isSupabaseConfigured && supabase) {
+        try {
+          const { data: paxRows, error } = await supabase
+            .from('profiles')
+            .select('id, full_name, username, email, is_admin')
+            .neq('is_admin', true);
+          if (!error && paxRows) {
+            if (knownPassengerIdsRef.current === null) {
+              // Seed initial set on first load without spamming toasts
+              knownPassengerIdsRef.current = new Set(paxRows.map((p: any) => String(p.id)));
+            } else {
+              paxRows.forEach((p: any) => {
+                if (!knownPassengerIdsRef.current!.has(String(p.id))) {
+                  notifyPassenger(p);
+                }
+              });
+            }
+          }
+        } catch {
+          // ignore transient poll errors
+        }
+      }
     };
     update();
     const interval = setInterval(update, 10000);
@@ -1615,11 +1658,14 @@ export const AdminPortal: React.FC<AdminPortalPageProps> = ({ onBackToHome }) =>
       const ch = supabase.channel('admin_topbar_badges')
         .on('postgres_changes', { event: '*', schema: 'public', table: 'sos_alerts' }, update)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'drivers' }, update)
+        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'profiles' }, (payload: any) => {
+          notifyPassenger(payload.new);
+        })
         .subscribe();
       return () => { supabase?.removeChannel(ch); clearInterval(interval); };
     }
     return () => clearInterval(interval);
-  }, [authState]);
+  }, [authState, showToast]);
 
   const handleAdminLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1760,7 +1806,7 @@ export const AdminPortal: React.FC<AdminPortalPageProps> = ({ onBackToHome }) =>
       { id: 'fleet', label: 'Live Operations', icon: Bike },
       { id: 'safety', label: 'SOS & Incidents', icon: AlertTriangle, badge: sosCount },
       { id: 'financials', label: 'Financials & MoMo', icon: DollarSign, tag: 'Soon' },
-      { id: 'directory', label: 'User & Driver Directory', icon: Users },
+      { id: 'directory', label: 'User & Driver Directory', icon: Users, badge: newPassengerCount },
     ];
 
     const currentTabLabel = TABS.find(t => t.id === activeTab)?.label || 'Admin Portal';
@@ -1816,7 +1862,7 @@ export const AdminPortal: React.FC<AdminPortalPageProps> = ({ onBackToHome }) =>
               const isActive = activeTab === tab.id;
               const hasBadge = (tab.badge ?? 0) > 0;
               return (
-                <button key={tab.id} onClick={() => setActiveTab(tab.id)} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px', borderRadius: 10, cursor: 'pointer', border: 'none', background: isActive ? `${ACCENT}18` : 'transparent', color: isActive ? ACCENT : '#94A3B8', fontWeight: isActive ? 800 : 600, fontSize: 13, width: '100%', textAlign: 'left', transition: 'all 0.15s ease', borderLeft: isActive ? `3px solid ${ACCENT}` : '3px solid transparent', fontFamily: 'inherit' }}>
+                <button key={tab.id} onClick={() => { setActiveTab(tab.id); if (tab.id === 'directory') setNewPassengerCount(0); }} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px', borderRadius: 10, cursor: 'pointer', border: 'none', background: isActive ? `${ACCENT}18` : 'transparent', color: isActive ? ACCENT : '#94A3B8', fontWeight: isActive ? 800 : 600, fontSize: 13, width: '100%', textAlign: 'left', transition: 'all 0.15s ease', borderLeft: isActive ? `3px solid ${ACCENT}` : '3px solid transparent', fontFamily: 'inherit' }}>
                   <Icon size={16} />
                   <span style={{ flex: 1 }}>{tab.label}</span>
                   {hasBadge && <span style={{ background: tab.id === 'safety' ? DANGER : ACCENT, color: tab.id === 'safety' ? '#fff' : '#0F172A', borderRadius: 20, padding: '1px 7px', fontSize: 11, fontWeight: 800 }}>{tab.badge}</span>}

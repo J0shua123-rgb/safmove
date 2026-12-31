@@ -640,21 +640,50 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
     return `${hrs} hrs`;
   }, [onlineSeconds]);
 
-  // ── Toggle Duty Status (syncs both drivers & driver_locations) ───────────────
+  // ── Toggle Duty Status (verified write to drivers & driver_locations) ───────
   const handleToggleOnline = async () => {
-    const nextStatus = !isOnline;
+    const prevStatus = isOnline;
+    const nextStatus = !prevStatus;
+    const targetDriverId = profile?.id || driverProfile?.id;
+
     setIsOnline(nextStatus);
     if (soundEnabled) playBeep(nextStatus ? 750 : 440, 'triangle', 0.2);
-    if (driverProfile?.id) {
-      SafMoveAPI.toggleDriverOnline(driverProfile.id, nextStatus).catch(() => {});
+
+    if (targetDriverId) {
+      if (isSupabaseConfigured && supabase) {
+        try {
+          const { data: updatedRow, error } = await supabase
+            .from('drivers')
+            .update({ isOnline: nextStatus })
+            .eq('id', targetDriverId)
+            .select('id, isOnline')
+            .maybeSingle();
+
+          if (error) throw error;
+          if (!updatedRow) {
+            throw new Error('Could not update online status (0 rows matched).');
+          }
+          // Keep local storage cache synced
+          SafMoveAPI.toggleDriverOnline(targetDriverId, nextStatus).catch(() => {});
+        } catch (err: any) {
+          console.warn('[DriverDashboard] Failed to sync online status:', err?.message || err);
+          setIsOnline(prevStatus);
+          setTripToast('Could not update online status — check connection.');
+          setTimeout(() => setTripToast(''), 3500);
+          return;
+        }
+      } else {
+        await SafMoveAPI.toggleDriverOnline(targetDriverId, nextStatus).catch(() => {});
+      }
     }
+
     if (!nextStatus) {
       setActiveDispatch(null);
-      if (supabase && profile?.id) {
+      if (isSupabaseConfigured && supabase && targetDriverId) {
         supabase
           .from('driver_locations')
           .update({ is_active: false, last_updated: new Date().toISOString() })
-          .eq('driver_id', profile.id)
+          .eq('driver_id', targetDriverId)
           .then(({ error }) => {
             if (error) {
               console.warn('[DriverDashboard] driver_locations offline update warning:', error.message);
