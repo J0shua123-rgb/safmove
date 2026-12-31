@@ -645,31 +645,93 @@ export const PassengerMapScreen: React.FC<PassengerMapScreenProps> = ({
     saveLocalPassengerProfile(updated);
     setLocalProfile(updated);
 
-    // Attempt Supabase update
-    if (isSupabaseConfigured && supabase && localProfile?.id) {
+    // Sync to Supabase public.passengers (matched by user_id or email — never creates duplicates)
+    let supabaseSaved = false;
+    let supabaseErrMsg: string | null = null;
+    if (isSupabaseConfigured && supabase) {
       try {
-        await supabase.from('profiles').update({
-          full_name:    updated.fullName,
-          username:     updated.username,
-          phone_number: updated.phone,
-          avatar_url:   finalAvatarUrl,
-        }).eq('id', localProfile.id);
+        const { data: { user } } = await supabase.auth.getUser();
+        const effectiveUserId = user?.id || localProfile?.id;
+        const effectiveEmail = (user?.email || localProfile?.email || '').trim().toLowerCase() || null;
 
+        const updatePayload: Record<string, unknown> = {
+          full_name:    updated.fullName,
+          username:     updated.username || null,
+          phone_number: updated.phone || null,
+        };
+        if (effectiveEmail) updatePayload.email = effectiveEmail;
+        if (finalAvatarUrl !== undefined) updatePayload.avatar_url = finalAvatarUrl;
+
+        // 1. Try to find existing row by user_id first, then email
+        let existingId: string | null = null;
+        if (effectiveUserId) {
+          const { data: byUser } = await supabase
+            .from('passengers')
+            .select('id')
+            .eq('user_id', effectiveUserId)
+            .limit(1)
+            .maybeSingle();
+          if (byUser?.id) existingId = String(byUser.id);
+        }
+        if (!existingId && effectiveEmail) {
+          const { data: byEmail } = await supabase
+            .from('passengers')
+            .select('id')
+            .eq('email', effectiveEmail)
+            .limit(1)
+            .maybeSingle();
+          if (byEmail?.id) existingId = String(byEmail.id);
+        }
+
+        if (existingId) {
+          const { data: updatedRow, error: updErr } = await supabase
+            .from('passengers')
+            .update({
+              ...updatePayload,
+              ...(effectiveUserId ? { user_id: effectiveUserId } : {}),
+            })
+            .eq('id', existingId)
+            .select('id')
+            .maybeSingle();
+          if (updErr) throw updErr;
+          if (!updatedRow) {
+            throw new Error('Could not update passenger profile (0 rows matched — check RLS UPDATE policy on public.passengers).');
+          }
+          supabaseSaved = true;
+        } else if (effectiveUserId) {
+          const { error: insErr } = await supabase
+            .from('passengers')
+            .insert({
+              id: effectiveUserId,
+              user_id: effectiveUserId,
+              ...updatePayload,
+            });
+          if (insErr) throw insErr;
+          supabaseSaved = true;
+        }
+
+        // Also keep Supabase Auth user_metadata in sync
         await supabase.auth.updateUser({
           data: {
             full_name: updated.fullName,
             username: updated.username,
+            phone: updated.phone,
             avatar_url: finalAvatarUrl,
           },
         }).catch(() => {});
-      } catch (err) {
-        console.warn('Supabase profile update failed (offline fallback active):', err);
+      } catch (err: any) {
+        supabaseErrMsg = err?.message || 'Failed to sync profile to Supabase.';
+        console.error('[PassengerMapScreen] public.passengers update failed:', err);
       }
     }
 
     setEditSaving(false);
+    if (supabaseErrMsg) {
+      showToast(`⚠️ Saved locally, but cloud sync failed: ${supabaseErrMsg}`);
+      return;
+    }
     setShowEditProfile(false);
-    showToast('✓ Profile updated!');
+    showToast(supabaseSaved ? '✓ Profile synced to SafMove!' : '✓ Profile updated locally!');
   };
 
   // ─────────────────────────────────────────────────────────────────────────

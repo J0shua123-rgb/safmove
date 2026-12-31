@@ -54,6 +54,7 @@ import {
   Receipt,
   CheckCheck,
   Package,
+  Pencil,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured, SafMoveAPI } from '../../lib/supabase';
 import { DriverProfile, TripOrder, SOSAlert } from '../../types';
@@ -1209,14 +1210,13 @@ function FinancialsLedger({ onToast }: { onToast: (msg: string, type: 'success' 
 
 interface DirectoryPassenger {
   id: string;
+  user_id?: string | null;
   full_name?: string | null;
   username?: string | null;
   phone_number?: string | null;
   phone?: string | null;
   email?: string | null;
   avatar_url?: string | null;
-  role?: string | null;
-  is_admin?: boolean | null;
   created_at?: string | null;
 }
 
@@ -1230,6 +1230,25 @@ function UserDriverDirectory({ onToast }: { onToast: (msg: string, type: 'succes
   const [statusFilter, setStatusFilter] = useState<'all' | 'approved' | 'pending' | 'rejected' | 'suspended'>('all');
   const [suspending, setSuspending] = useState<string | null>(null);
 
+  // Edit Passenger modal state
+  const [editingPassenger, setEditingPassenger] = useState<DirectoryPassenger | null>(null);
+  const [paxForm, setPaxForm] = useState({ full_name: '', username: '', phone_number: '', email: '' });
+  const [savingPax, setSavingPax] = useState(false);
+
+  // Edit Driver modal state
+  const [editingDriver, setEditingDriver] = useState<DriverProfile | null>(null);
+  const [drvForm, setDrvForm] = useState({
+    fullName: '',
+    phone: '',
+    email: '',
+    motorcycleModel: '',
+    motorcyclePlate: '',
+    ghanaCardNumber: '',
+    currentZone: '',
+    status: 'pending' as DriverProfile['status'],
+  });
+  const [savingDrv, setSavingDrv] = useState(false);
+
   const loadDirectory = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
@@ -1238,7 +1257,7 @@ function UserDriverDirectory({ onToast }: { onToast: (msg: string, type: 'succes
         const [drRes, paxRes] = await withTimeout(
           Promise.all([
             supabase.from('drivers').select('*').order('registeredAt', { ascending: false }).range(0, 199),
-            supabase.from('profiles').select('*').order('created_at', { ascending: false }).range(0, 199),
+            supabase.from('passengers').select('*').range(0, 199),
           ]),
           10_000,
           'Directory fetch'
@@ -1246,11 +1265,15 @@ function UserDriverDirectory({ onToast }: { onToast: (msg: string, type: 'succes
         if (drRes.error) throw drRes.error;
         setDrivers((drRes.data ?? []) as DriverProfile[]);
         if (!paxRes.error && paxRes.data) {
-          setPassengers(
-            (paxRes.data as DirectoryPassenger[]).filter(p => p.is_admin !== true)
-          );
+          const rows = [...(paxRes.data as DirectoryPassenger[])].sort((a, b) => {
+            const ta = a.created_at ? new Date(a.created_at).getTime() : 0;
+            const tb = b.created_at ? new Date(b.created_at).getTime() : 0;
+            return tb - ta;
+          });
+          setPassengers(rows);
         } else if (paxRes.error) {
-          console.warn('[AdminPortal] Passengers fetch warning:', paxRes.error.message);
+          console.warn('[AdminPortal] public.passengers fetch warning:', paxRes.error.message);
+          setErrorMsg(`Could not load passengers: ${paxRes.error.message}`);
         }
         return;
       }
@@ -1269,12 +1292,117 @@ function UserDriverDirectory({ onToast }: { onToast: (msg: string, type: 'succes
     loadDirectory(false); // show spinner on first load
     if (!isSupabaseConfigured || !supabase) return;
     const channel = supabase
-      .channel('admin_directory_v3')
+      .channel('admin_directory_v4')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'drivers' }, () => loadDirectory(true))
       .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, () => loadDirectory(true))
       .subscribe();
     return () => { supabase?.removeChannel(channel); };
   }, [loadDirectory]);
+
+  const driverEmails = new Set(
+    drivers.map(d => (d.email || '').trim().toLowerCase()).filter(Boolean)
+  );
+  const driverUserIds = new Set(
+    drivers.map(d => String((d as any).user_id || d.id || '')).filter(Boolean)
+  );
+
+  const openEditPassenger = (pax: DirectoryPassenger) => {
+    setEditingPassenger(pax);
+    setPaxForm({
+      full_name: pax.full_name || '',
+      username: pax.username || '',
+      phone_number: pax.phone_number || pax.phone || '',
+      email: pax.email || '',
+    });
+  };
+
+  const handleSavePassenger = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingPassenger) return;
+    setSavingPax(true);
+    try {
+      const payload = {
+        full_name: paxForm.full_name.trim(),
+        username: paxForm.username.trim() || null,
+        phone_number: paxForm.phone_number.trim() || null,
+        email: paxForm.email.trim().toLowerCase() || null,
+      };
+      if (isSupabaseConfigured && supabase) {
+        const { data: updatedRow, error } = await supabase
+          .from('passengers')
+          .update(payload)
+          .eq('id', editingPassenger.id)
+          .select('*')
+          .maybeSingle();
+        if (error) throw error;
+        if (!updatedRow) {
+          throw new Error('Update matched 0 rows. Check admin RLS UPDATE policy on public.passengers.');
+        }
+        setPassengers(prev => prev.map(p => (p.id === editingPassenger.id ? { ...p, ...updatedRow } : p)));
+      } else {
+        setPassengers(prev => prev.map(p => (p.id === editingPassenger.id ? { ...p, ...payload } : p)));
+      }
+      onToast(`✅ Passenger "${payload.full_name || 'Account'}" updated`, 'success');
+      setEditingPassenger(null);
+    } catch (err: any) {
+      onToast(`Failed to update passenger: ${err?.message ?? 'unknown error'}`, 'error');
+    } finally {
+      setSavingPax(false);
+    }
+  };
+
+  const openEditDriver = (driver: DriverProfile) => {
+    setEditingDriver(driver);
+    setDrvForm({
+      fullName: driver.fullName || '',
+      phone: driver.phone || '',
+      email: driver.email || '',
+      motorcycleModel: driver.motorcycleModel || '',
+      motorcyclePlate: driver.motorcyclePlate || '',
+      ghanaCardNumber: driver.ghanaCardNumber || '',
+      currentZone: driver.currentZone || '',
+      status: driver.status || 'pending',
+    });
+  };
+
+  const handleSaveDriver = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingDriver) return;
+    setSavingDrv(true);
+    try {
+      const payload: Record<string, unknown> = {
+        fullName: drvForm.fullName.trim(),
+        phone: drvForm.phone.trim(),
+        email: drvForm.email.trim().toLowerCase() || null,
+        motorcycleModel: drvForm.motorcycleModel.trim(),
+        motorcyclePlate: drvForm.motorcyclePlate.trim().toUpperCase(),
+        ghanaCardNumber: drvForm.ghanaCardNumber.trim().toUpperCase(),
+        currentZone: drvForm.currentZone.trim(),
+        status: drvForm.status,
+      };
+      if (isSupabaseConfigured && supabase) {
+        const { data: updatedRow, error } = await supabase
+          .from('drivers')
+          .update(payload)
+          .eq('id', editingDriver.id)
+          .select('*')
+          .maybeSingle();
+        if (error) throw error;
+        if (!updatedRow) {
+          throw new Error('Update matched 0 rows. Check admin RLS UPDATE policy on public.drivers.');
+        }
+        setDrivers(prev => prev.map(d => (d.id === editingDriver.id ? ({ ...d, ...updatedRow } as DriverProfile) : d)));
+      } else {
+        setDrivers(prev => prev.map(d => (d.id === editingDriver.id ? ({ ...d, ...payload } as DriverProfile) : d)));
+      }
+      onToast(`✅ Driver "${drvForm.fullName.trim()}" updated`, 'success');
+      setEditingDriver(null);
+    } catch (err: any) {
+      onToast(`Failed to update driver: ${err?.message ?? 'unknown error'}`, 'error');
+    } finally {
+      setSavingDrv(false);
+    }
+  };
 
   const handleSuspend = async (driver: DriverProfile) => {
     setSuspending(driver.id);
@@ -1388,28 +1516,49 @@ function UserDriverDirectory({ onToast }: { onToast: (msg: string, type: 'succes
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
               <thead>
                 <tr style={{ borderBottom: `1px solid ${GLASS_BORDER}` }}>
-                  {['Passenger', 'Username', 'Phone', 'Email', 'Joined'].map(h => (
+                  {['Passenger', 'Username', 'Phone', 'Email', 'Joined', 'Actions'].map(h => (
                     <th key={h} style={{ color: '#64748B', fontWeight: 700, textAlign: 'left', padding: '12px 14px', fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.04em', whiteSpace: 'nowrap' }}>{h}</th>
                   ))}
                 </tr>
               </thead>
               <tbody>
-                {filteredPassengers.map(pax => (
-                  <tr key={pax.id} style={{ borderBottom: `1px solid ${GLASS_BORDER}` }}>
-                    <td style={{ padding: '12px 14px' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                        <div style={{ width: 34, height: 34, borderRadius: 10, background: `${SUCCESS}22`, display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', border: `1px solid ${SUCCESS}33`, flexShrink: 0 }}>
-                          {pax.avatar_url ? <img src={pax.avatar_url} alt='' style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <User size={16} color={SUCCESS} />}
+                {filteredPassengers.map(pax => {
+                  const alsoDriver =
+                    (pax.email && driverEmails.has(pax.email.trim().toLowerCase())) ||
+                    (pax.user_id && driverUserIds.has(String(pax.user_id)));
+                  return (
+                    <tr key={pax.id} style={{ borderBottom: `1px solid ${GLASS_BORDER}` }}>
+                      <td style={{ padding: '12px 14px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                          <div style={{ width: 34, height: 34, borderRadius: 10, background: `${SUCCESS}22`, display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', border: `1px solid ${SUCCESS}33`, flexShrink: 0 }}>
+                            {pax.avatar_url ? <img src={pax.avatar_url} alt='' style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <User size={16} color={SUCCESS} />}
+                          </div>
+                          <div>
+                            <div style={{ color: '#F1F5F9', fontWeight: 700 }}>{pax.full_name || 'Passenger'}</div>
+                            {alsoDriver && (
+                              <span style={{ display: 'inline-block', marginTop: 2, fontSize: 10, fontWeight: 700, color: ACCENT, background: `${ACCENT}18`, border: `1px solid ${ACCENT}44`, borderRadius: 6, padding: '1px 6px' }}>
+                                Also Driver
+                              </span>
+                            )}
+                          </div>
                         </div>
-                        <div style={{ color: '#F1F5F9', fontWeight: 700 }}>{pax.full_name || 'Passenger'}</div>
-                      </div>
-                    </td>
-                    <td style={{ padding: '12px 14px', color: ACCENT, fontWeight: 600 }}>{pax.username ? `@${pax.username}` : '—'}</td>
-                    <td style={{ padding: '12px 14px', color: '#CBD5E1' }}>{pax.phone_number || pax.phone || '—'}</td>
-                    <td style={{ padding: '12px 14px', color: '#94A3B8' }}>{pax.email || '—'}</td>
-                    <td style={{ padding: '12px 14px', color: '#64748B', fontSize: 12 }}>{pax.created_at ? formatDate(pax.created_at) : '—'}</td>
-                  </tr>
-                ))}
+                      </td>
+                      <td style={{ padding: '12px 14px', color: ACCENT, fontWeight: 600 }}>{pax.username ? `@${pax.username}` : '—'}</td>
+                      <td style={{ padding: '12px 14px', color: '#CBD5E1' }}>{pax.phone_number || pax.phone || '—'}</td>
+                      <td style={{ padding: '12px 14px', color: '#94A3B8' }}>{pax.email || '—'}</td>
+                      <td style={{ padding: '12px 14px', color: '#64748B', fontSize: 12 }}>{pax.created_at ? formatDate(pax.created_at) : '—'}</td>
+                      <td style={{ padding: '12px 14px' }}>
+                        <button
+                          type="button"
+                          onClick={() => openEditPassenger(pax)}
+                          style={{ background: `${ACCENT}18`, border: `1px solid ${ACCENT}44`, borderRadius: 8, padding: '5px 10px', cursor: 'pointer', color: ACCENT, fontWeight: 700, fontSize: 11, display: 'inline-flex', alignItems: 'center', gap: 4, fontFamily: 'inherit' }}
+                        >
+                          <Pencil size={12} /> Edit
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -1473,11 +1622,20 @@ function UserDriverDirectory({ onToast }: { onToast: (msg: string, type: 'succes
                       </span>
                     </td>
                     <td style={{ padding: '12px 14px' }}>
-                      {driver.status !== 'suspended' && driver.status !== 'rejected' && (
-                        <button onClick={() => handleSuspend(driver)} disabled={suspending === driver.id} style={{ background: `${DANGER}15`, border: `1px solid ${DANGER}33`, borderRadius: 8, padding: '5px 10px', cursor: suspending ? 'not-allowed' : 'pointer', color: DANGER, fontWeight: 700, fontSize: 11, display: 'flex', alignItems: 'center', gap: 4, opacity: suspending === driver.id ? 0.6 : 1, fontFamily: 'inherit' }}>
-                          {suspending === driver.id ? <Spinner size={12} color={DANGER} /> : <Ban size={12} />} Suspend
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <button
+                          type="button"
+                          onClick={() => openEditDriver(driver)}
+                          style={{ background: `${ACCENT}18`, border: `1px solid ${ACCENT}44`, borderRadius: 8, padding: '5px 10px', cursor: 'pointer', color: ACCENT, fontWeight: 700, fontSize: 11, display: 'inline-flex', alignItems: 'center', gap: 4, fontFamily: 'inherit' }}
+                        >
+                          <Pencil size={12} /> Edit
                         </button>
-                      )}
+                        {driver.status !== 'suspended' && driver.status !== 'rejected' && (
+                          <button onClick={() => handleSuspend(driver)} disabled={suspending === driver.id} style={{ background: `${DANGER}15`, border: `1px solid ${DANGER}33`, borderRadius: 8, padding: '5px 10px', cursor: suspending ? 'not-allowed' : 'pointer', color: DANGER, fontWeight: 700, fontSize: 11, display: 'inline-flex', alignItems: 'center', gap: 4, opacity: suspending === driver.id ? 0.6 : 1, fontFamily: 'inherit' }}>
+                            {suspending === driver.id ? <Spinner size={12} color={DANGER} /> : <Ban size={12} />} Suspend
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -1486,6 +1644,95 @@ function UserDriverDirectory({ onToast }: { onToast: (msg: string, type: 'succes
           </div>
         </GlassCard>
       )}
+
+      {/* Edit Passenger Modal */}
+      <Modal open={!!editingPassenger} onClose={() => setEditingPassenger(null)} title='Edit Passenger'>
+        {editingPassenger && (
+          <form onSubmit={handleSavePassenger} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            {[
+              { label: 'Full Name', key: 'full_name' as const, type: 'text', placeholder: 'e.g. Aba Tetteh', required: true },
+              { label: 'Username', key: 'username' as const, type: 'text', placeholder: 'e.g. aba_tetteh', required: false },
+              { label: 'Phone Number', key: 'phone_number' as const, type: 'tel', placeholder: '+233 24 000 0000', required: false },
+              { label: 'Email', key: 'email' as const, type: 'email', placeholder: 'passenger@email.com', required: false },
+            ].map(field => (
+              <div key={field.key}>
+                <label style={{ display: 'block', color: '#94A3B8', fontSize: 11, fontWeight: 700, marginBottom: 6, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                  {field.label}
+                </label>
+                <input
+                  type={field.type}
+                  required={field.required}
+                  placeholder={field.placeholder}
+                  value={paxForm[field.key]}
+                  onChange={e => setPaxForm(prev => ({ ...prev, [field.key]: e.target.value }))}
+                  style={{ width: '100%', boxSizing: 'border-box', background: 'rgba(15,23,42,0.85)', border: `1px solid ${GLASS_BORDER}`, borderRadius: 10, padding: '10px 14px', color: '#F1F5F9', fontSize: 13, outline: 'none', fontFamily: 'inherit' }}
+                />
+              </div>
+            ))}
+            <div style={{ display: 'flex', gap: 10, marginTop: 6 }}>
+              <button type="button" onClick={() => setEditingPassenger(null)} style={{ flex: 1, background: 'rgba(100,116,139,0.15)', border: `1px solid ${GLASS_BORDER}`, borderRadius: 10, padding: '11px', color: '#CBD5E1', fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>
+                Cancel
+              </button>
+              <button type="submit" disabled={savingPax} style={{ flex: 1, background: ACCENT, border: 'none', borderRadius: 10, padding: '11px', color: '#0F172A', fontWeight: 800, cursor: savingPax ? 'not-allowed' : 'pointer', opacity: savingPax ? 0.7 : 1, fontFamily: 'inherit' }}>
+                {savingPax ? 'Saving…' : 'Save Changes'}
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      {/* Edit Driver Modal */}
+      <Modal open={!!editingDriver} onClose={() => setEditingDriver(null)} title='Edit Driver'>
+        {editingDriver && (
+          <form onSubmit={handleSaveDriver} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+            {[
+              { label: 'Full Name', key: 'fullName' as const, type: 'text', required: true },
+              { label: 'Phone', key: 'phone' as const, type: 'tel', required: false },
+              { label: 'Email', key: 'email' as const, type: 'email', required: false },
+              { label: 'Vehicle Model', key: 'motorcycleModel' as const, type: 'text', required: false },
+              { label: 'Plate Number', key: 'motorcyclePlate' as const, type: 'text', required: false },
+              { label: 'Ghana Card', key: 'ghanaCardNumber' as const, type: 'text', required: false },
+              { label: 'Base Station', key: 'currentZone' as const, type: 'text', required: false },
+            ].map(field => (
+              <div key={field.key}>
+                <label style={{ display: 'block', color: '#94A3B8', fontSize: 11, fontWeight: 700, marginBottom: 6, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                  {field.label}
+                </label>
+                <input
+                  type={field.type}
+                  required={field.required}
+                  value={drvForm[field.key]}
+                  onChange={e => setDrvForm(prev => ({ ...prev, [field.key]: e.target.value }))}
+                  style={{ width: '100%', boxSizing: 'border-box', background: 'rgba(15,23,42,0.85)', border: `1px solid ${GLASS_BORDER}`, borderRadius: 10, padding: '10px 12px', color: '#F1F5F9', fontSize: 13, outline: 'none', fontFamily: 'inherit' }}
+                />
+              </div>
+            ))}
+            <div>
+              <label style={{ display: 'block', color: '#94A3B8', fontSize: 11, fontWeight: 700, marginBottom: 6, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                Status
+              </label>
+              <select
+                value={drvForm.status}
+                onChange={e => setDrvForm(prev => ({ ...prev, status: e.target.value as DriverProfile['status'] }))}
+                style={{ width: '100%', boxSizing: 'border-box', background: 'rgba(15,23,42,0.85)', border: `1px solid ${GLASS_BORDER}`, borderRadius: 10, padding: '10px 12px', color: '#F1F5F9', fontSize: 13, outline: 'none', fontFamily: 'inherit' }}
+              >
+                <option value='pending'>Pending</option>
+                <option value='approved'>Approved</option>
+                <option value='rejected'>Rejected</option>
+                <option value='suspended'>Suspended</option>
+              </select>
+            </div>
+            <div style={{ gridColumn: '1 / -1', display: 'flex', gap: 10, marginTop: 6 }}>
+              <button type="button" onClick={() => setEditingDriver(null)} style={{ flex: 1, background: 'rgba(100,116,139,0.15)', border: `1px solid ${GLASS_BORDER}`, borderRadius: 10, padding: '11px', color: '#CBD5E1', fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>
+                Cancel
+              </button>
+              <button type="submit" disabled={savingDrv} style={{ flex: 1, background: ACCENT, border: 'none', borderRadius: 10, padding: '11px', color: '#0F172A', fontWeight: 800, cursor: savingDrv ? 'not-allowed' : 'pointer', opacity: savingDrv ? 0.7 : 1, fontFamily: 'inherit' }}>
+                {savingDrv ? 'Saving…' : 'Save Changes'}
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
     </div>
   );
 }
@@ -1628,13 +1875,12 @@ export const AdminPortal: React.FC<AdminPortalPageProps> = ({ onBackToHome }) =>
       setSosCount(s.filter((a: SOSAlert) => a.status === 'active').length);
       setOnlineCount(d.filter((dr: DriverProfile) => isDriverOnline(dr) && dr.status === 'approved').length);
 
-      // Also poll public.profiles so new passenger alerts work even if Realtime isn't enabled on profiles
+      // Also poll public.passengers so new passenger alerts work even if Realtime isn't enabled
       if (isSupabaseConfigured && supabase) {
         try {
           const { data: paxRows, error } = await supabase
-            .from('profiles')
-            .select('id, full_name, username, email, is_admin')
-            .neq('is_admin', true);
+            .from('passengers')
+            .select('id, user_id, full_name, username, email');
           if (!error && paxRows) {
             if (knownPassengerIdsRef.current === null) {
               // Seed initial set on first load without spamming toasts

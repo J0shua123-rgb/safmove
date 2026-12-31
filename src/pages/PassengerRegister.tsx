@@ -342,30 +342,52 @@ export const PassengerRegister: React.FC<PassengerRegisterProps> = ({ onRegister
           console.warn('[PassengerRegister] auth.updateUser warning:', authErr);
         }
 
-        // ── 2. Upsert into public.profiles ──────────────────────────────────
+        // ── 2. Upsert into public.passengers (prevent duplicates by user_id or email) ──
         const { data: { user } } = await supabase.auth.getUser();
         const userId = user?.id ?? profile.id;
+        const normalizedEmail = email.trim().toLowerCase() || null;
 
-        const profilePayload = {
-          id:                      userId,
-          full_name:               fullName.trim(),
-          phone_number:            formatPhone(phone),
-          email:                   email.trim() || null,
-          emergency_contact_name:  emergencyName.trim() || null,
-          emergency_contact_phone: emergencyPhone.trim() ? formatPhone(emergencyPhone) : null,
-          role:                    'passenger',
-          username:                profile.username,
+        const passengerPayload: Record<string, unknown> = {
+          user_id:      userId,
+          full_name:    fullName.trim(),
+          username:     profile.username,
+          phone_number: formatPhone(phone),
+          email:        normalizedEmail,
         };
 
-        const { error: profileError } = await supabase
-          .from('profiles')
-          .upsert(profilePayload, { onConflict: 'id' });
+        let existingPassengerId: string | null = null;
+        const { data: byUser } = await supabase
+          .from('passengers')
+          .select('id')
+          .eq('user_id', userId)
+          .limit(1)
+          .maybeSingle();
+        if (byUser?.id) existingPassengerId = String(byUser.id);
 
-        if (profileError) {
-          // Log explicitly — do NOT swallow
-          console.error('[PassengerRegister] profiles upsert failed:', profileError);
+        if (!existingPassengerId && normalizedEmail) {
+          const { data: byEmail } = await supabase
+            .from('passengers')
+            .select('id')
+            .eq('email', normalizedEmail)
+            .limit(1)
+            .maybeSingle();
+          if (byEmail?.id) existingPassengerId = String(byEmail.id);
+        }
+
+        const { error: passengerError } = existingPassengerId
+          ? await supabase
+              .from('passengers')
+              .update(passengerPayload)
+              .eq('id', existingPassengerId)
+          : await supabase
+              .from('passengers')
+              .insert({ id: userId, ...passengerPayload });
+
+        if (passengerError) {
+          console.error('[PassengerRegister] public.passengers sync failed:', passengerError);
+          throw new Error(`Could not save passenger profile: ${passengerError.message}`);
         } else {
-          console.log('[PassengerRegister] profiles upsert success for userId:', userId);
+          console.log('[PassengerRegister] public.passengers synced for user_id:', userId);
         }
       }
 

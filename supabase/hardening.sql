@@ -188,4 +188,55 @@ BEGIN
   ) THEN
     ALTER PUBLICATION supabase_realtime ADD TABLE public.profiles;
   END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM information_schema.tables
+    WHERE table_schema = 'public' AND table_name = 'passengers' AND table_type = 'BASE TABLE'
+  ) AND NOT EXISTS (
+    SELECT 1 FROM pg_publication_tables
+    WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'passengers'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.passengers;
+  END IF;
 END $$;
+
+-- 7. RLS Policies for public.passengers (only if it is a BASE TABLE) and Admin driver edits
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.tables
+    WHERE table_schema = 'public' AND table_name = 'passengers' AND table_type = 'BASE TABLE'
+  ) THEN
+    EXECUTE 'ALTER TABLE public.passengers ENABLE ROW LEVEL SECURITY';
+
+    EXECUTE 'DROP POLICY IF EXISTS "Passengers and admins can read passengers" ON public.passengers';
+    EXECUTE 'CREATE POLICY "Passengers and admins can read passengers"
+      ON public.passengers FOR SELECT
+      TO authenticated
+      USING (auth.uid()::text = user_id::text OR public.is_admin())';
+
+    EXECUTE 'DROP POLICY IF EXISTS "Passengers can insert own passenger row" ON public.passengers';
+    EXECUTE 'CREATE POLICY "Passengers can insert own passenger row"
+      ON public.passengers FOR INSERT
+      TO authenticated
+      WITH CHECK (auth.uid()::text = user_id::text OR public.is_admin())';
+
+    EXECUTE 'DROP POLICY IF EXISTS "Passengers and admins can update passengers" ON public.passengers';
+    EXECUTE 'CREATE POLICY "Passengers and admins can update passengers"
+      ON public.passengers FOR UPDATE
+      TO authenticated
+      USING (auth.uid()::text = user_id::text OR public.is_admin())
+      WITH CHECK (auth.uid()::text = user_id::text OR public.is_admin())';
+
+    EXECUTE 'CREATE UNIQUE INDEX IF NOT EXISTS idx_passengers_user_id_unique
+      ON public.passengers (user_id)
+      WHERE user_id IS NOT NULL AND user_id <> ''''';
+  END IF;
+END $$;
+
+DROP POLICY IF EXISTS "Admins can update drivers" ON public.drivers;
+CREATE POLICY "Admins can update drivers"
+  ON public.drivers FOR UPDATE
+  TO authenticated
+  USING (public.is_admin())
+  WITH CHECK (public.is_admin());
