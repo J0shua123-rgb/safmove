@@ -427,25 +427,23 @@ export const MapboxMap: React.FC<MapboxMapProps> = ({
       markersRef.current.push(marker);
     });
 
-    // 3. Render thick, continuous, bright yellow route line following street grid
-    if (showRoute && pickup && dropoff) {
-      const routeCoordinates = getStreetGridRoute(
-        [pickup.lng, pickup.lat],
-        [dropoff.lng, dropoff.lat]
-      );
+    // 3. Render real road-snapped route via Mapbox Directions API (no mock L-shape)
+    const sourceId = 'safmove-route-source';
+    const glowLayerId = 'safmove-route-glow';
+    const lineLayerId = 'safmove-route-line';
 
+    let routeAbortController: AbortController | null = null;
+
+    const applyRouteGeojson = (coords: [number, number][]) => {
+      if (!map || coords.length < 2) return;
       const geojson: GeoJSON.Feature<GeoJSON.LineString> = {
         type: 'Feature',
         properties: {},
         geometry: {
           type: 'LineString',
-          coordinates: routeCoordinates,
+          coordinates: coords,
         },
       };
-
-      const sourceId = 'safmove-route-source';
-      const glowLayerId = 'safmove-route-glow';
-      const lineLayerId = 'safmove-route-line';
 
       const existingSource = map.getSource(sourceId) as mapboxgl.GeoJSONSource | undefined;
 
@@ -468,13 +466,12 @@ export const MapboxMap: React.FC<MapboxMapProps> = ({
           },
           paint: {
             'line-color': YELLOW,
-            'line-width': 14,
-            'line-opacity': 0.35,
-            'line-blur': 4,
+            'line-width': 11,
+            'line-opacity': 0.25,
           },
         });
 
-        // Thick, continuous bright yellow primary route line (8px)
+        // Crisp road-snapped yellow route line
         map.addLayer({
           id: lineLayerId,
           type: 'line',
@@ -485,10 +482,35 @@ export const MapboxMap: React.FC<MapboxMapProps> = ({
           },
           paint: {
             'line-color': YELLOW,
-            'line-width': 8,
-            'line-opacity': 1,
+            'line-width': 4.5,
+            'line-opacity': 0.95,
           },
         });
+      }
+    };
+
+    const routeOrigin = driver || pickup;
+    const routeDest = dropoff || pickup;
+    const mbToken = import.meta.env.VITE_MAPBOX_TOKEN as string | undefined;
+
+    if (showRoute && routeOrigin && routeDest && mbToken && (routeOrigin.lng !== routeDest.lng || routeOrigin.lat !== routeDest.lat)) {
+      routeAbortController = new AbortController();
+      const url = `https://api.mapbox.com/directions/v5/mapbox/driving/${routeOrigin.lng},${routeOrigin.lat};${routeDest.lng},${routeDest.lat}?geometries=geojson&overview=full&access_token=${encodeURIComponent(mbToken)}`;
+      fetch(url, { signal: routeAbortController.signal })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          const coords = data?.routes?.[0]?.geometry?.coordinates;
+          if (Array.isArray(coords) && coords.length >= 2) {
+            applyRouteGeojson(coords);
+          }
+        })
+        .catch(() => {
+          // Aborted or offline — keep map clean without drawing a fake L-shape
+        });
+    } else {
+      const existingSource = map.getSource(sourceId) as mapboxgl.GeoJSONSource | undefined;
+      if (existingSource) {
+        existingSource.setData({ type: 'FeatureCollection', features: [] });
       }
     }
 
@@ -504,6 +526,10 @@ export const MapboxMap: React.FC<MapboxMapProps> = ({
         // bounds fit fallback
       }
     }
+
+    return () => {
+      routeAbortController?.abort();
+    };
   }, [mapLoaded, pickup, dropoff, driver, drivers, showRoute, ticketPrice]);
 
   return (

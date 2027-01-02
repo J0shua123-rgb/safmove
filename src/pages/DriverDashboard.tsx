@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
   Power,
   Phone,
@@ -40,6 +40,7 @@ import {
 } from 'lucide-react';
 import { DriverProfile, TripOrder } from '../types';
 import { MapboxMap } from '../components/MapboxMap';
+import { NotificationsDrawer, useNotifications } from '../components/NotificationsDrawer';
 import { SOSEmergencyButton } from '../components/common/SOSEmergencyButton';
 import { SafMoveAPI, isSupabaseConfigured, supabase, getLocalDrivers, saveLocalDrivers } from '../lib/supabase';
 
@@ -401,17 +402,32 @@ const INITIAL_TRIP_HISTORY: CompletedTripRecord[] = [
   },
 ];
 
+// Shared Web Audio context (unlocked on first user gesture to satisfy autoplay rules)
+let sharedAudioCtx: AudioContext | null = null;
+const getOrUnlockAudioCtx = (): AudioContext | null => {
+  try {
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!sharedAudioCtx) sharedAudioCtx = new AudioCtx();
+    if (sharedAudioCtx.state === 'suspended') {
+      sharedAudioCtx.resume().catch(() => {});
+    }
+    return sharedAudioCtx;
+  } catch {
+    return null;
+  }
+};
+
 // Audio tone helper
 const playBeep = (freq = 880, type: OscillatorType = 'sine', duration = 0.15) => {
   try {
-    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
+    const ctx = getOrUnlockAudioCtx();
+    if (!ctx) return;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = type;
     osc.frequency.setValueAtTime(freq, ctx.currentTime);
-    gain.gain.setValueAtTime(0.12, ctx.currentTime);
+    gain.gain.setValueAtTime(0.14, ctx.currentTime);
     gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + duration);
     osc.connect(gain);
     gain.connect(ctx.destination);
@@ -420,6 +436,13 @@ const playBeep = (freq = 880, type: OscillatorType = 'sine', duration = 0.15) =>
   } catch (e) {
     // Ignore audio context errors
   }
+};
+
+// Repeating two-tone incoming dispatch chime
+const playIncomingChime = () => {
+  playBeep(987, 'sine', 0.24);
+  setTimeout(() => playBeep(1318, 'sine', 0.28), 210);
+  setTimeout(() => playBeep(1568, 'sine', 0.22), 430);
 };
 
 export type RideStage = 'idle' | 'to_pickup' | 'at_pickup' | 'in_transit' | 'completed';
@@ -442,6 +465,66 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
 }) => {
   // ── Navigation Tab State ─────────────────────────────────────────────────────
   const [activeTab, setActiveTab] = useState<NavTab>('radar');
+  const [showInboxDrawer, setShowInboxDrawer] = useState(false);
+  const [loopRingtone, setLoopRingtone] = useState(true);
+  const [helmetReminder, setHelmetReminder] = useState(true);
+  const [operatingHubs, setOperatingHubs] = useState<string[]>(['Tulaku Junction', 'Night Market']);
+  const [showDriverPwModal, setShowDriverPwModal] = useState(false);
+  const [driverNewPw, setDriverNewPw] = useState('');
+  const [driverPwSaving, setDriverPwSaving] = useState(false);
+  const [showMsgAdminModal, setShowMsgAdminModal] = useState(false);
+  const [msgAdminText, setMsgAdminText] = useState('');
+  const [msgAdminSending, setMsgAdminSending] = useState(false);
+  const driverInbox = useNotifications(driverProfile?.id, 'driver');
+
+  const toggleOperatingHub = (hub: string) => {
+    setOperatingHubs(prev => (prev.includes(hub) ? prev.filter(h => h !== hub) : [...prev, hub]));
+  };
+
+  const handleDriverChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (driverNewPw.trim().length < 6 || !supabase) return;
+    setDriverPwSaving(true);
+    try {
+      const { error } = await supabase.auth.updateUser({ password: driverNewPw.trim() });
+      if (error) throw error;
+      setDriverNewPw('');
+      setShowDriverPwModal(false);
+      setTripToast('✅ Password updated successfully');
+      setTimeout(() => setTripToast(''), 3500);
+    } catch (err: any) {
+      setTripToast(`⚠️ ${err?.message || 'Could not update password'}`);
+      setTimeout(() => setTripToast(''), 4000);
+    } finally {
+      setDriverPwSaving(false);
+    }
+  };
+
+  const handleDriverMessageAdmin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!msgAdminText.trim() || !supabase || !driverProfile?.id) return;
+    setMsgAdminSending(true);
+    try {
+      const { error } = await supabase.from('notifications').insert({
+        recipient_id: 'admin',
+        recipient_role: 'admin',
+        category: 'admin',
+        title: `Driver message: ${driverProfile.fullName || 'Driver'}`,
+        body: msgAdminText.trim(),
+        metadata: { sender_id: driverProfile.id, sender_role: 'driver' },
+      });
+      if (error) throw error;
+      setMsgAdminText('');
+      setShowMsgAdminModal(false);
+      setTripToast('✅ Message sent to SafMove Admin');
+      setTimeout(() => setTripToast(''), 3500);
+    } catch (err: any) {
+      setTripToast(`⚠️ ${err?.message || 'Could not send message'}`);
+      setTimeout(() => setTripToast(''), 4000);
+    } finally {
+      setMsgAdminSending(false);
+    }
+  };
 
   // ── Driver state ─────────────────────────────────────────────────────────────
   const [isOnline, setIsOnline] = useState<boolean>(true);
@@ -647,6 +730,8 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
     const targetDriverId = profile?.id || driverProfile?.id;
 
     setIsOnline(nextStatus);
+    // Unlock Web Audio on driver's toggle click (satisfies browser autoplay policy)
+    getOrUnlockAudioCtx();
     if (soundEnabled) playBeep(nextStatus ? 750 : 440, 'triangle', 0.2);
 
     if (targetDriverId) {
@@ -897,6 +982,29 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
     };
   }, [isOnline, rideStage, soundEnabled]);
 
+  // ── Continuous Incoming Order Ringtone (loops until accepted/declined/expired) ──
+  const ringtoneRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const stopRingtone = useCallback(() => {
+    if (ringtoneRef.current) {
+      clearInterval(ringtoneRef.current);
+      ringtoneRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeDispatch && rideStage === 'idle' && soundEnabled) {
+      playIncomingChime();
+      if (loopRingtone) {
+        ringtoneRef.current = setInterval(() => {
+          playIncomingChime();
+        }, 1500);
+      }
+    } else {
+      stopRingtone();
+    }
+    return () => stopRingtone();
+  }, [activeDispatch, rideStage, soundEnabled, loopRingtone, stopRingtone]);
+
   // ── 15-second Dispatch Countdown Timer ───────────────────────────────────────
   useEffect(() => {
     if (activeDispatch && rideStage === 'idle') {
@@ -904,12 +1012,10 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
         setDispatchTimeLeft((prev) => {
           if (prev <= 1) {
             if (timerRef.current) clearInterval(timerRef.current);
+            stopRingtone();
             setActiveDispatch(null);
             if (soundEnabled) playBeep(330, 'sawtooth', 0.25);
             return 0;
-          }
-          if (prev <= 5 && soundEnabled) {
-            playBeep(880, 'sine', 0.08);
           }
           return prev - 1;
         });
@@ -921,7 +1027,7 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
     return () => {
       if (timerRef.current) clearInterval(timerRef.current);
     };
-  }, [activeDispatch, rideStage, soundEnabled]);
+  }, [activeDispatch, rideStage, soundEnabled, stopRingtone]);
 
   const [acceptingDispatch, setAcceptingDispatch] = useState(false);
 
@@ -929,6 +1035,7 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
   const handleAcceptDispatch = async () => {
     if (!activeDispatch || acceptingDispatch) return;
     if (timerRef.current) clearInterval(timerRef.current);
+    stopRingtone();
 
     setAcceptingDispatch(true);
     try {
@@ -1009,6 +1116,7 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
 
   const handleDeclineDispatch = () => {
     if (timerRef.current) clearInterval(timerRef.current);
+    stopRingtone();
     setActiveDispatch(null);
     if (soundEnabled) playBeep(330, 'square', 0.15);
   };
@@ -1218,18 +1326,35 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
             </div>
           </div>
 
-          {/* Sound Mute / Unmute */}
-          <button
-            type="button"
-            onClick={() => setSoundEnabled((s) => !s)}
-            className="w-8 h-8 rounded-xl flex items-center justify-center bg-white/5 text-white/60 hover:text-white transition active:scale-95 cursor-pointer"
-            title={soundEnabled ? 'Mute Alert Sounds' : 'Unmute Alert Sounds'}
-          >
-            {soundEnabled ? <Volume2 className="w-4 h-4 text-yellow-400" /> : <VolumeX className="w-4 h-4 text-white/40" />}
-          </button>
+          {/* Notification Bell Inbox + Sound Toggle */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              id="dd-notification-bell-btn"
+              type="button"
+              onClick={() => setShowInboxDrawer(true)}
+              className="relative w-8 h-8 rounded-xl flex items-center justify-center bg-white/5 text-white/70 hover:text-yellow-400 transition active:scale-95 cursor-pointer"
+              title="Notifications & Messages"
+            >
+              <Bell className="w-4 h-4" />
+              {driverInbox.unreadCount > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-[16px] h-[16px] rounded-full bg-rose-500 text-white text-[9px] font-black flex items-center justify-center px-1 ring-2 ring-slate-900">
+                  {driverInbox.unreadCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setSoundEnabled((s) => !s)}
+              className="w-8 h-8 rounded-xl flex items-center justify-center bg-white/5 text-white/60 hover:text-white transition active:scale-95 cursor-pointer"
+              title={soundEnabled ? 'Mute Alert Sounds' : 'Unmute Alert Sounds'}
+            >
+              {soundEnabled ? <Volume2 className="w-4 h-4 text-yellow-400" /> : <VolumeX className="w-4 h-4 text-white/40" />}
+            </button>
+          </div>
         </div>
 
-        {/* ── LARGE, PROMINENT ONLINE / OFFLINE DUTY TOGGLE ──────────────────── */}
+        {/* ── LARGE, PROMINENT ONLINE / OFFLINE DUTY TOGGLE (hidden during active trips) ── */}
+        {rideStage === 'idle' && (
         <div className="flex justify-center">
           <button
             id="dd-duty-toggle-btn"
@@ -1283,6 +1408,7 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
             </div>
           </button>
         </div>
+        )}
 
         {/* ── COMPACT 3-COLUMN METRICS BAR (hidden during active trips) ────────── */}
         {rideStage === 'idle' && (
@@ -1318,18 +1444,28 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
           </div>
         </div>
         )}
+      </div>
 
-        {/* ── ASHAIMAN HOTSPOT DEMAND SELECTOR (When online & idle) ─────────────── */}
-        {isOnline && rideStage === 'idle' && (
+      {/* ── BOTTOM SHEET: ASHAIMAN HOTSPOTS (only when online & idle) ────────── */}
+      {isOnline && rideStage === 'idle' && (
+        <div className="absolute bottom-20 inset-x-3 z-30 pointer-events-auto">
           <div
-            className="rounded-2xl p-2 shadow-xl flex items-center gap-2 max-w-md mx-auto w-full overflow-hidden"
-            style={glass}
+            className="rounded-3xl p-3 shadow-2xl max-w-md mx-auto w-full border border-white/10 space-y-2"
+            style={{
+              background: 'rgba(11, 15, 26, 0.90)',
+              backdropFilter: 'blur(18px)',
+              WebkitBackdropFilter: 'blur(18px)',
+            }}
           >
-            <div className="flex items-center gap-1 pl-1 shrink-0">
-              <Flame className="w-4 h-4 text-amber-400" />
-              <span className="text-[10px] font-black uppercase text-white tracking-wider">Hotspots</span>
+            <div className="w-9 h-1 rounded-full bg-white/15 mx-auto" />
+            <div className="flex items-center justify-between px-1">
+              <div className="flex items-center gap-1.5">
+                <Flame className="w-4 h-4 text-amber-400" />
+                <span className="text-[10px] font-black uppercase text-white tracking-wider">Hotspots</span>
+              </div>
+              <span className="text-[10px] font-semibold text-white/40">Tap to focus zone</span>
             </div>
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar scrollbar-none py-0.5">
               {ASHAIMAN_HOTSPOTS.map((spot) => {
                 const isSelected = activeHotspot.id === spot.id;
                 return (
@@ -1340,7 +1476,7 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
                       setActiveHotspot(spot);
                       if (soundEnabled) playBeep(600, 'sine', 0.1);
                     }}
-                    className="px-2.5 py-1 rounded-xl text-xs font-bold transition-all active:scale-95 flex items-center gap-1 shrink-0 cursor-pointer"
+                    className="px-3 py-1.5 rounded-xl text-xs font-bold transition-all active:scale-95 flex items-center gap-1.5 shrink-0 cursor-pointer"
                     style={
                       isSelected
                         ? {
@@ -1352,22 +1488,19 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
                         : {
                             background: 'rgba(255,255,255,0.05)',
                             border: '1px solid rgba(255,255,255,0.08)',
-                            color: 'rgba(255,255,255,0.7)',
+                            color: 'rgba(255,255,255,0.75)',
                           }
                     }
                   >
                     <span>{spot.emoji}</span>
                     <span className="text-[11px] font-bold">{spot.name}</span>
-                    <span className="text-[9px] px-1 py-0.2 rounded bg-black/40 text-amber-300 font-black">
-                      {spot.surge}
-                    </span>
                   </button>
                 );
               })}
             </div>
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {/* Floating Offline Prompt when Driver is Offline */}
       {!isOnline && rideStage === 'idle' && (
@@ -2015,30 +2148,126 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
           </div>
         </div>
 
+        {/* ── OPERATING HUBS MULTI-SELECT ─────────────────────────────────── */}
+        <div className="rounded-3xl p-4 space-y-2.5 border border-white/10" style={glassBright}>
+          <p className="text-xs font-black uppercase tracking-wider text-white/60">Operating Hubs</p>
+          <div className="flex flex-wrap gap-1.5">
+            {ASHAIMAN_HOTSPOTS.map((spot) => {
+              const active = operatingHubs.includes(spot.name);
+              return (
+                <button
+                  key={spot.id}
+                  type="button"
+                  onClick={() => toggleOperatingHub(spot.name)}
+                  className="px-3 py-1.5 rounded-xl text-[11px] font-bold transition cursor-pointer"
+                  style={
+                    active
+                      ? { background: 'rgba(250,204,21,0.2)', border: `1px solid ${YELLOW}`, color: YELLOW }
+                      : { background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)', color: 'rgba(255,255,255,0.65)' }
+                  }
+                >
+                  {spot.emoji} {spot.name}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         {/* ── SETTINGS & ACTIONS LIST ──────────────────────────────────────── */}
         <div className="rounded-3xl overflow-hidden divide-y divide-white/5 shadow-xl" style={glassBright}>
-
-
-          {/* Sound alert settings */}
+          {/* New Order Ringtone */}
           <button
             type="button"
-            onClick={() => setSoundEnabled((s) => !s)}
+            onClick={() => { getOrUnlockAudioCtx(); setSoundEnabled((s) => !s); }}
             className="w-full flex items-center gap-4 px-5 py-4 transition-all duration-150 active:scale-[0.99] hover:bg-white/5 text-left cursor-pointer"
           >
             <span className="text-xl flex-shrink-0">🔔</span>
             <div className="flex-1 min-w-0">
-              <p className="text-sm font-bold text-white">Dispatch Audio Chimes</p>
+              <p className="text-sm font-bold text-white">New Order Ringtone</p>
               <p className="text-[11px] text-white/40 font-medium truncate">
                 {soundEnabled ? 'Alert chimes enabled' : 'Alert chimes muted'}
               </p>
             </div>
-            <span
-              className={`text-xs font-black px-2.5 py-1 rounded-xl ${
-                soundEnabled ? 'bg-emerald-500/20 text-emerald-400' : 'bg-slate-700 text-slate-400'
-              }`}
-            >
+            <span className={`text-xs font-black px-2.5 py-1 rounded-xl ${soundEnabled ? 'bg-emerald-500/20 text-emerald-400' : 'bg-slate-700 text-slate-400'}`}>
               {soundEnabled ? 'ON' : 'OFF'}
             </span>
+          </button>
+
+          {/* Loop Until Accepted */}
+          <button
+            type="button"
+            onClick={() => setLoopRingtone((l) => !l)}
+            className="w-full flex items-center gap-4 px-5 py-4 transition-all duration-150 active:scale-[0.99] hover:bg-white/5 text-left cursor-pointer"
+          >
+            <span className="text-xl flex-shrink-0">🔁</span>
+            <div className="flex-1 min-w-0">
+              <p className="text-sm font-bold text-white">Loop Until Accepted</p>
+              <p className="text-[11px] text-white/40 font-medium truncate">Repeat ringtone every 1.5s while request is open</p>
+            </div>
+            <span className={`text-xs font-black px-2.5 py-1 rounded-xl ${loopRingtone ? 'bg-emerald-500/20 text-emerald-400' : 'bg-slate-700 text-slate-400'}`}>
+              {loopRingtone ? 'ON' : 'OFF'}
+            </span>
+          </button>
+
+          {/* Sound Test (unlocks browser autoplay) */}
+          <button
+            type="button"
+            onClick={() => {
+              getOrUnlockAudioCtx();
+              playIncomingChime();
+              setTripToast('🔊 Ringtone tested & audio unlocked');
+              setTimeout(() => setTripToast(''), 2500);
+            }}
+            className="w-full flex items-center gap-4 px-5 py-4 transition-all duration-150 active:scale-[0.99] hover:bg-white/5 text-left cursor-pointer"
+          >
+            <span className="text-xl flex-shrink-0">🔊</span>
+            <div className="flex-1 min-w-0">
+              <p className="text-sm font-bold text-white">Test Dispatch Sound</p>
+              <p className="text-[11px] text-white/40 font-medium truncate">Unlocks browser autoplay for incoming orders</p>
+            </div>
+            <span className="text-[11px] font-black px-2.5 py-1 rounded-xl bg-yellow-400/20 text-yellow-400">Play</span>
+          </button>
+
+          {/* Helmet Check Reminder */}
+          <button
+            type="button"
+            onClick={() => setHelmetReminder((h) => !h)}
+            className="w-full flex items-center gap-4 px-5 py-4 transition-all duration-150 active:scale-[0.99] hover:bg-white/5 text-left cursor-pointer"
+          >
+            <span className="text-xl flex-shrink-0">🪖</span>
+            <div className="flex-1 min-w-0">
+              <p className="text-sm font-bold text-white">Helmet Check Reminder</p>
+              <p className="text-[11px] text-white/40 font-medium truncate">Confirm passenger helmet before starting trip</p>
+            </div>
+            <span className={`text-xs font-black px-2.5 py-1 rounded-xl ${helmetReminder ? 'bg-emerald-500/20 text-emerald-400' : 'bg-slate-700 text-slate-400'}`}>
+              {helmetReminder ? 'ON' : 'OFF'}
+            </span>
+          </button>
+
+          {/* Change Password */}
+          <button
+            type="button"
+            onClick={() => setShowDriverPwModal(true)}
+            className="w-full flex items-center gap-4 px-5 py-4 transition-all duration-150 active:scale-[0.99] hover:bg-white/5 text-left cursor-pointer"
+          >
+            <span className="text-xl flex-shrink-0">🔒</span>
+            <div className="flex-1 min-w-0">
+              <p className="text-sm font-bold text-white">Change Password</p>
+              <p className="text-[11px] text-white/40 font-medium truncate">Update your driver account password</p>
+            </div>
+          </button>
+
+          {/* Message Admin */}
+          <button
+            type="button"
+            onClick={() => setShowMsgAdminModal(true)}
+            className="w-full flex items-center gap-4 px-5 py-4 transition-all duration-150 active:scale-[0.99] hover:bg-white/5 text-left cursor-pointer"
+          >
+            <span className="text-xl flex-shrink-0">💬</span>
+            <div className="flex-1 min-w-0">
+              <p className="text-sm font-bold text-white">Message Admin</p>
+              <p className="text-[11px] text-white/40 font-medium truncate">Send an alert or support request to operations</p>
+            </div>
           </button>
 
           {/* Sign Out Option */}
@@ -2099,6 +2328,64 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
       {activeTab === 'radar' && renderRadarView()}
       {activeTab === 'trips' && renderTripsView()}
       {activeTab === 'profile' && renderProfileView()}
+
+      <NotificationsDrawer
+        open={showInboxDrawer}
+        onClose={() => setShowInboxDrawer(false)}
+        onOpenSettings={() => setActiveTab('profile')}
+        items={driverInbox.items}
+        loading={driverInbox.loading}
+        error={driverInbox.error}
+        unreadCount={driverInbox.unreadCount}
+        onMarkRead={driverInbox.markAsRead}
+        onMarkAllRead={driverInbox.markAllRead}
+        onRefresh={driverInbox.refresh}
+      />
+
+      {showDriverPwModal && (
+        <div className="fixed inset-0 z-[130] flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm" onClick={() => setShowDriverPwModal(false)}>
+          <form onSubmit={handleDriverChangePassword} onClick={e => e.stopPropagation()} className="w-full max-w-sm rounded-3xl p-5 border border-white/10 space-y-4" style={{ background: '#0B0F1A' }}>
+            <h3 className="text-base font-black text-white">Change Password</h3>
+            <input
+              type="password"
+              required
+              minLength={6}
+              placeholder="New password (min 6 chars)"
+              value={driverNewPw}
+              onChange={e => setDriverNewPw(e.target.value)}
+              className="w-full rounded-2xl px-4 py-3 text-sm text-white bg-white/5 border border-white/15 outline-none focus:border-yellow-400"
+            />
+            <div className="flex gap-2">
+              <button type="button" onClick={() => setShowDriverPwModal(false)} className="flex-1 py-2.5 rounded-xl font-bold text-xs text-white/70 bg-white/10">Cancel</button>
+              <button type="submit" disabled={driverPwSaving} className="flex-1 py-2.5 rounded-xl font-black text-xs text-slate-950 bg-yellow-400 disabled:opacity-60">
+                {driverPwSaving ? 'Saving…' : 'Save'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {showMsgAdminModal && (
+        <div className="fixed inset-0 z-[130] flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm" onClick={() => setShowMsgAdminModal(false)}>
+          <form onSubmit={handleDriverMessageAdmin} onClick={e => e.stopPropagation()} className="w-full max-w-sm rounded-3xl p-5 border border-white/10 space-y-4" style={{ background: '#0B0F1A' }}>
+            <h3 className="text-base font-black text-white">Message Admin</h3>
+            <textarea
+              rows={4}
+              required
+              placeholder="Write a message to SafMove operations…"
+              value={msgAdminText}
+              onChange={e => setMsgAdminText(e.target.value)}
+              className="w-full rounded-2xl px-4 py-3 text-sm text-white bg-white/5 border border-white/15 outline-none focus:border-yellow-400 resize-none"
+            />
+            <div className="flex gap-2">
+              <button type="button" onClick={() => setShowMsgAdminModal(false)} className="flex-1 py-2.5 rounded-xl font-bold text-xs text-white/70 bg-white/10">Cancel</button>
+              <button type="submit" disabled={msgAdminSending} className="flex-1 py-2.5 rounded-xl font-black text-xs text-slate-950 bg-yellow-400 disabled:opacity-60">
+                {msgAdminSending ? 'Sending…' : 'Send'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* ── STICKY BOTTOM NAVIGATION BAR ─────────────────────────────────────── */}
       <nav

@@ -240,3 +240,109 @@ CREATE POLICY "Admins can update drivers"
   TO authenticated
   USING (public.is_admin())
   WITH CHECK (public.is_admin());
+
+-- ============================================================
+-- 8. Real-Time Notifications & Messages Inbox
+-- ============================================================
+CREATE TABLE IF NOT EXISTS public.notifications (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  recipient_id text NOT NULL,
+  recipient_role text NOT NULL CHECK (recipient_role IN ('passenger', 'driver', 'admin', 'all')),
+  category text NOT NULL CHECK (category IN ('trip', 'pin', 'admin', 'safety', 'system')),
+  title text NOT NULL,
+  body text NOT NULL,
+  trip_id text NULL,
+  metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
+  is_read boolean NOT NULL DEFAULT false,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_notifications_recipient_read_created
+  ON public.notifications (recipient_id, is_read, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_notifications_role_created
+  ON public.notifications (recipient_role, created_at DESC);
+
+ALTER TABLE public.notifications ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Users read own or broadcast notifications" ON public.notifications;
+CREATE POLICY "Users read own or broadcast notifications"
+  ON public.notifications FOR SELECT
+  TO authenticated
+  USING (
+    recipient_id = auth.uid()::text
+    OR recipient_id = 'all'
+    OR recipient_role = 'all'
+    OR public.is_admin()
+  );
+
+DROP POLICY IF EXISTS "Users mark own notifications read" ON public.notifications;
+CREATE POLICY "Users mark own notifications read"
+  ON public.notifications FOR UPDATE
+  TO authenticated
+  USING (recipient_id = auth.uid()::text OR public.is_admin())
+  WITH CHECK (recipient_id = auth.uid()::text OR public.is_admin());
+
+DROP POLICY IF EXISTS "Admins and authenticated send notifications" ON public.notifications;
+CREATE POLICY "Admins and authenticated send notifications"
+  ON public.notifications FOR INSERT
+  TO authenticated
+  WITH CHECK (
+    public.is_admin()
+    OR (recipient_role = 'admin' AND category IN ('safety', 'system', 'admin'))
+  );
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_publication_tables
+    WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'notifications'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.notifications;
+  END IF;
+END $$;
+
+-- Automatically send a PIN notification to the passenger when a trip is accepted
+CREATE OR REPLACE FUNCTION public.notify_passenger_trip_accepted()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_passenger_id text;
+  v_pin text;
+  v_driver_name text;
+BEGIN
+  IF NEW.status = 'accepted' AND (OLD.status IS DISTINCT FROM 'accepted') THEN
+    v_passenger_id := COALESCE(NULLIF(NEW.user_id::text, ''), NULLIF(to_jsonb(NEW)->>'userId', ''));
+    v_pin := COALESCE(
+      NULLIF(to_jsonb(NEW)->>'start_pin', ''),
+      NULLIF(to_jsonb(NEW)->>'liveShareToken', ''),
+      ''
+    );
+    v_driver_name := COALESCE(NULLIF(to_jsonb(NEW)->>'driverName', ''), 'Your verified rider');
+
+    IF v_passenger_id IS NOT NULL AND v_pin <> '' THEN
+      INSERT INTO public.notifications (
+        recipient_id, recipient_role, category, title, body, trip_id, metadata
+      ) VALUES (
+        v_passenger_id,
+        'passenger',
+        'pin',
+        'Ride Accepted — Pickup PIN Ready',
+        v_driver_name || ' is on the way! Share this 4-digit PIN only after meeting your rider at pickup.',
+        NEW.id::text,
+        jsonb_build_object('start_pin', v_pin)
+      );
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_notify_passenger_trip_accepted ON public.trips;
+CREATE TRIGGER trg_notify_passenger_trip_accepted
+  AFTER UPDATE ON public.trips
+  FOR EACH ROW
+  EXECUTE FUNCTION public.notify_passenger_trip_accepted();

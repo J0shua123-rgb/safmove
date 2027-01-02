@@ -14,6 +14,7 @@ import { RoleSelection, RoleOption } from '../components/landing/RoleSelection';
 import { ASHAIMAN_HUBS } from '../data/ashaimanHubs';
 import { LiveMapView, LiveMapViewHandle, MapPoint, RouteMetrics } from '../components/LiveMapView';
 import { LocationSearchInput } from '../components/LocationSearchInput';
+import { NotificationsDrawer, useNotifications } from '../components/NotificationsDrawer';
 
 export const PENDING_TRIP_DRAFT_KEY = 'pending_trip_draft';
 const ONLINE_DRIVERS_CACHE_KEY = 'safmove_online_drivers_cache_v1';
@@ -377,11 +378,72 @@ export const PassengerMapScreen: React.FC<PassengerMapScreenProps> = ({
     reader.readAsDataURL(file);
   };
 
-  // ── Notifications sheet ────────────────────────────────────────────────────
+  // ── Real-time Notifications Inbox & Preferences ──────────────────────────
+  const [showInboxDrawer, setShowInboxDrawer] = useState(false);
   const [showNotif, setShowNotif] = useState(false);
   const [notifSettings, setNotifSettings] = useState<NotifSettings>({
     push: true, sms: false,
   });
+  const [extraNotifPrefs, setExtraNotifPrefs] = useState({
+    tripAlerts: true,
+    pinAlerts: true,
+    adminMessages: true,
+    soundVibration: true,
+  });
+  const passengerInbox = useNotifications(localProfile?.id, 'passenger');
+
+  // ── Change Password & Report Issue to Admin ──────────────────────────────
+  const [showPasswordModal, setShowPasswordModal] = useState(false);
+  const [newPasswordInput, setNewPasswordInput] = useState('');
+  const [pwSaving, setPwSaving] = useState(false);
+  const [showReportAdmin, setShowReportAdmin] = useState(false);
+  const [reportText, setReportText] = useState('');
+  const [reportSending, setReportSending] = useState(false);
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newPasswordInput.trim().length < 6) {
+      showToast('Password must be at least 6 characters.');
+      return;
+    }
+    if (!supabase) return;
+    setPwSaving(true);
+    try {
+      const { error } = await supabase.auth.updateUser({ password: newPasswordInput.trim() });
+      if (error) throw error;
+      setNewPasswordInput('');
+      setShowPasswordModal(false);
+      showToast('✅ Password updated successfully');
+    } catch (err: any) {
+      showToast(`⚠️ ${err?.message || 'Could not update password'}`);
+    } finally {
+      setPwSaving(false);
+    }
+  };
+
+  const handleReportIssueToAdmin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reportText.trim() || !supabase || !localProfile?.id) return;
+    setReportSending(true);
+    try {
+      const { error } = await supabase.from('notifications').insert({
+        recipient_id: 'admin',
+        recipient_role: 'admin',
+        category: 'safety',
+        title: `Issue from ${displayName}`,
+        body: reportText.trim(),
+        metadata: { sender_id: localProfile.id, sender_role: 'passenger' },
+      });
+      if (error) throw error;
+      setReportText('');
+      setShowReportAdmin(false);
+      showToast('✅ Message sent to SafMove Admin');
+    } catch (err: any) {
+      showToast(`⚠️ ${err?.message || 'Could not send message'}`);
+    } finally {
+      setReportSending(false);
+    }
+  };
 
   // ── Payment Methods sheet ──────────────────────────────────────────────────
   const [showPayment, setShowPayment] = useState(false);
@@ -873,8 +935,9 @@ export const PassengerMapScreen: React.FC<PassengerMapScreenProps> = ({
               return {
                 ...prev,
                 driverName: updatedTrip.driverName || 'SafMove Verified Rider',
-                driverPlate: updatedTrip.driverPlate || 'M-24-AS 4022',
+                driverPlate: updatedTrip.driverPlate || '',
                 driverPhone: updatedTrip.driverPhone,
+                helmetPin: updatedTrip.start_pin || updatedTrip.liveShareToken || prev.helmetPin,
                 status: updatedTrip.status === 'arriving' ? 'on_way' : 'accepted',
                 progress: updatedTrip.status === 'arriving' ? 35 : 20,
               };
@@ -1037,13 +1100,26 @@ export const PassengerMapScreen: React.FC<PassengerMapScreenProps> = ({
           paymentStatus: 'pending',
           status: 'requested',
           liveShareToken: pin,
+          start_pin: pin,
         };
 
-        const { data, error } = await supabase
+        let { data, error } = await supabase
           .from('trips')
           .insert(insertPayload)
           .select()
           .single();
+
+        // If public.trips doesn't have start_pin column yet, retry cleanly with liveShareToken
+        if (error && (error.message || '').toLowerCase().includes('start_pin')) {
+          const { start_pin: _omit, ...fallbackPayload } = insertPayload as Record<string, unknown>;
+          const retry = await supabase
+            .from('trips')
+            .insert(fallbackPayload)
+            .select()
+            .single();
+          data = retry.data;
+          error = retry.error;
+        }
 
         if (error) {
           // Graceful duplicate protection if user retried after a flaky network drop
@@ -1252,8 +1328,8 @@ export const PassengerMapScreen: React.FC<PassengerMapScreenProps> = ({
               {/* 4-Digit Ride PIN + actions (fare-free pilot) */}
               <div className="flex items-center gap-3">
                 <div className="flex-1">
-                  <p className="text-[10px] text-white/40 font-semibold">Share PIN with rider at pickup</p>
-                  <p className="text-lg font-black tracking-[0.22em]" style={{ color: YELLOW }}>{activeRide.helmetPin}</p>
+                  <p className="text-[10px] text-white/50 font-semibold uppercase tracking-wider">Pickup PIN — Share with your rider</p>
+                  <p className="text-lg font-black tracking-[0.22em]" style={{ color: YELLOW }}>{String(activeRide.helmetPin).replace(/^#/, '')}</p>
                 </div>
                 <button onClick={() => setActiveTab('route')}
                   className="px-4 py-2.5 rounded-2xl font-black text-xs transition-all active:scale-95"
@@ -1598,11 +1674,22 @@ export const PassengerMapScreen: React.FC<PassengerMapScreenProps> = ({
                 <div>
                   <p className="text-sm font-extrabold text-white">{activeRide.driverName}</p>
                   <p className="text-[10px] text-white/45 font-medium">
-                    {activeRide.driverPlate ? `${activeRide.driverPlate} · ` : ''}Helmet PIN <span style={{ color: YELLOW }}>{activeRide.helmetPin}</span>
+                    {activeRide.driverPlate ? `${activeRide.driverPlate}` : 'SafMove Verified Rider'}
                   </p>
                 </div>
                 <span className="text-xs font-black" style={{ color: YELLOW }}>{activeRide.progress}%</span>
               </div>
+              {(activeRide.status === 'accepted' || activeRide.status === 'on_way') && (
+                <div
+                  className="flex items-center justify-between px-3 py-2 rounded-xl border"
+                  style={{ background: 'rgba(250,204,21,0.10)', borderColor: 'rgba(250,204,21,0.35)' }}
+                >
+                  <span className="text-[11px] font-bold text-white/80">Pickup PIN — Share with your rider</span>
+                  <span className="text-base font-black tracking-[0.2em]" style={{ color: YELLOW }}>
+                    {String(activeRide.helmetPin).replace(/^#/, '')}
+                  </span>
+                </div>
+              )}
               <div className="relative w-full h-2 rounded-full overflow-hidden" style={{ background: 'rgba(255,255,255,0.08)' }}>
                 <div className="absolute inset-y-0 left-0 rounded-full transition-all duration-700" style={{ width: `${activeRide.progress}%`, background: `linear-gradient(90deg,${YELLOW},#f5b800)` }} />
               </div>
@@ -1791,12 +1878,12 @@ export const PassengerMapScreen: React.FC<PassengerMapScreenProps> = ({
               onClick: () => setShowSavedPlaces(true),
             },
             {
-              icon: '🔒', label: 'Privacy & Security', sub: 'Password, 2FA',
-              onClick: () => showToast('Privacy settings coming soon'),
+              icon: '🔒', label: 'Change Password', sub: 'Update your account password',
+              onClick: () => setShowPasswordModal(true),
             },
             {
-              icon: '🛟', label: 'Help & Support', sub: 'FAQs, Contact SafMove',
-              onClick: () => showToast('Opening Help Centre…'),
+              icon: '🛟', label: 'Report Issue to Admin', sub: 'Message SafMove operations team',
+              onClick: () => setShowReportAdmin(true),
             },
             ...(isAuthenticated
               ? [{
@@ -1938,37 +2025,41 @@ export const PassengerMapScreen: React.FC<PassengerMapScreenProps> = ({
     </ModalShell>
   );
 
-  // ─── Notifications Sheet ───────────────────────────────────────────────────
+  // ─── Notification Preferences Sheet (opened via Profile or Drawer gear) ─
   const renderNotifSheet = () => (
-    <ModalShell title="Notifications" onClose={() => setShowNotif(false)}>
+    <ModalShell title="Notification Preferences" onClose={() => setShowNotif(false)}>
       <div className="space-y-3 mt-4">
         {[
-          { key: 'push' as const, label: 'Push Notifications', sub: 'Ride updates, driver arrivals' },
-          { key: 'sms' as const,  label: 'SMS Alerts',         sub: 'Backup alerts via text message' },
+          { key: 'tripAlerts' as const, label: 'Trip Alerts', sub: 'Driver accept, arrival, and completion updates' },
+          { key: 'pinAlerts' as const, label: 'Pickup PIN Alerts', sub: 'High-priority 4-digit PIN reminders' },
+          { key: 'adminMessages' as const, label: 'Admin Messages', sub: 'Announcements and support replies' },
+          { key: 'soundVibration' as const, label: 'Sound & Vibration', sub: 'Play tone on new ride alerts' },
         ].map(({ key, label, sub }) => (
           <div key={key} className="flex items-center justify-between rounded-2xl px-4 py-3.5" style={{ background: 'rgba(255,255,255,0.05)' }}>
             <div>
               <p className="text-sm font-bold text-white">{label}</p>
               <p className="text-[11px] text-white/40 font-medium">{sub}</p>
             </div>
-            {/* Toggle */}
             <button
               id={`pms-notif-${key}`}
               type="button"
               role="switch"
-              aria-checked={notifSettings[key]}
+              aria-checked={extraNotifPrefs[key]}
               onClick={() => {
-                setNotifSettings(s => ({ ...s, [key]: !s[key] }));
-                setNotifCount(c => notifSettings[key] ? Math.max(0, c - 1) : c + 1);
+                setExtraNotifPrefs(s => {
+                  const next = { ...s, [key]: !s[key] };
+                  supabase?.auth.updateUser({ data: { notif_prefs: next } }).catch(() => {});
+                  return next;
+                });
               }}
               className="relative w-12 h-6 rounded-full transition-all duration-300 flex-shrink-0"
-              style={{ background: notifSettings[key] ? YELLOW : 'rgba(255,255,255,0.15)' }}>
+              style={{ background: extraNotifPrefs[key] ? YELLOW : 'rgba(255,255,255,0.15)' }}>
               <span className="absolute top-0.5 h-5 w-5 rounded-full bg-white shadow-md transition-all duration-300"
-                style={{ left: notifSettings[key] ? '26px' : '2px' }} />
+                style={{ left: extraNotifPrefs[key] ? '26px' : '2px' }} />
             </button>
           </div>
         ))}
-        <p className="text-[11px] text-white/30 font-medium text-center pt-2">Changes apply immediately across all SafMove sessions.</p>
+        <p className="text-[11px] text-white/30 font-medium text-center pt-2">Preferences sync to your SafMove account.</p>
       </div>
     </ModalShell>
   );
@@ -2160,12 +2251,12 @@ export const PassengerMapScreen: React.FC<PassengerMapScreenProps> = ({
             <span className="hidden sm:inline">{isAuthenticated ? 'Switch Role' : 'Join / Switch Role'}</span>
           </button>
           <button id="pms-notification-btn" aria-label="Notifications"
-            onClick={() => setShowNotif(true)}
+            onClick={() => setShowInboxDrawer(true)}
             className="relative flex-shrink-0 w-11 h-11 rounded-2xl flex items-center justify-center transition-all duration-200 active:scale-90" style={glassBright}>
             <svg viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,0.70)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-5 h-5"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
-            {notifCount > 0 && (
+            {passengerInbox.unreadCount > 0 && (
               <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] rounded-full bg-rose-500 ring-2 ring-slate-900 text-white text-[9px] font-bold flex items-center justify-center px-1">
-                {notifCount}
+                {passengerInbox.unreadCount}
               </span>
             )}
           </button>
@@ -2220,6 +2311,61 @@ export const PassengerMapScreen: React.FC<PassengerMapScreenProps> = ({
       {/* MODALS */}
       {showEditProfile  && renderEditProfileModal()}
       {showNotif        && renderNotifSheet()}
+      <NotificationsDrawer
+        open={showInboxDrawer}
+        onClose={() => setShowInboxDrawer(false)}
+        onOpenSettings={() => { setActiveTab('profile'); setShowNotif(true); }}
+        items={passengerInbox.items}
+        loading={passengerInbox.loading}
+        error={passengerInbox.error}
+        unreadCount={passengerInbox.unreadCount}
+        onMarkRead={passengerInbox.markAsRead}
+        onMarkAllRead={passengerInbox.markAllRead}
+        onRefresh={passengerInbox.refresh}
+      />
+      {showPasswordModal && (
+        <ModalShell title="Change Password" onClose={() => setShowPasswordModal(false)}>
+          <form onSubmit={handleChangePassword} className="space-y-4 mt-4">
+            <input
+              type="password"
+              required
+              minLength={6}
+              placeholder="New password (min 6 chars)"
+              value={newPasswordInput}
+              onChange={e => setNewPasswordInput(e.target.value)}
+              className="w-full rounded-2xl px-4 py-3 text-sm text-white bg-white/5 border border-white/15 outline-none focus:border-yellow-400"
+            />
+            <button
+              type="submit"
+              disabled={pwSaving}
+              className="w-full py-3 rounded-2xl font-black text-sm text-slate-950 bg-yellow-400 disabled:opacity-60"
+            >
+              {pwSaving ? 'Updating…' : 'Save New Password'}
+            </button>
+          </form>
+        </ModalShell>
+      )}
+      {showReportAdmin && (
+        <ModalShell title="Report Issue to Admin" onClose={() => setShowReportAdmin(false)}>
+          <form onSubmit={handleReportIssueToAdmin} className="space-y-4 mt-4">
+            <textarea
+              rows={4}
+              required
+              placeholder="Describe the issue or feedback for SafMove operations…"
+              value={reportText}
+              onChange={e => setReportText(e.target.value)}
+              className="w-full rounded-2xl px-4 py-3 text-sm text-white bg-white/5 border border-white/15 outline-none focus:border-yellow-400 resize-none"
+            />
+            <button
+              type="submit"
+              disabled={reportSending}
+              className="w-full py-3 rounded-2xl font-black text-sm text-slate-950 bg-yellow-400 disabled:opacity-60"
+            >
+              {reportSending ? 'Sending…' : 'Send to Admin'}
+            </button>
+          </form>
+        </ModalShell>
+      )}
       {showPayment      && renderPaymentSheet()}
       {showSavedPlaces  && renderSavedPlacesSheet()}
       {showRoleModal && (

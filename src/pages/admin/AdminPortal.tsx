@@ -1249,6 +1249,36 @@ function UserDriverDirectory({ onToast }: { onToast: (msg: string, type: 'succes
   });
   const [savingDrv, setSavingDrv] = useState(false);
   const [paxSaveError, setPaxSaveError] = useState<string | null>(null);
+  const [msgTarget, setMsgTarget] = useState<{ id: string; role: 'passenger' | 'driver' | 'all'; label: string } | null>(null);
+  const [msgTitle, setMsgTitle] = useState('');
+  const [msgBody, setMsgBody] = useState('');
+  const [msgCategory, setMsgCategory] = useState<'admin' | 'safety' | 'system'>('admin');
+  const [sendingMsg, setSendingMsg] = useState(false);
+
+  const handleSendNotification = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!msgTarget || !msgTitle.trim() || !msgBody.trim()) return;
+    setSendingMsg(true);
+    try {
+      if (!isSupabaseConfigured || !supabase) throw new Error('Supabase is not configured.');
+      const { error } = await supabase.from('notifications').insert({
+        recipient_id: msgTarget.id,
+        recipient_role: msgTarget.role,
+        category: msgCategory,
+        title: msgTitle.trim(),
+        body: msgBody.trim(),
+      });
+      if (error) throw error;
+      onToast(`✅ Alert sent to ${msgTarget.label}`, 'success');
+      setMsgTarget(null);
+      setMsgTitle('');
+      setMsgBody('');
+    } catch (err: any) {
+      onToast(`Failed to send alert: ${err?.message ?? 'unknown error'}`, 'error');
+    } finally {
+      setSendingMsg(false);
+    }
+  };
 
   const loadDirectory = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -1489,6 +1519,18 @@ function UserDriverDirectory({ onToast }: { onToast: (msg: string, type: 'succes
             <Search size={14} color='#64748B' style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }} />
             <input value={search} onChange={e => setSearch(e.target.value)} placeholder={directoryView === 'drivers' ? 'Search by name, phone, plate…' : 'Search passengers…'} style={{ background: 'rgba(30,41,59,0.8)', border: `1px solid ${GLASS_BORDER}`, borderRadius: 10, padding: '8px 12px 8px 34px', color: '#F1F5F9', fontSize: 13, outline: 'none', width: 240 }} />
           </div>
+          <button
+            type="button"
+            onClick={() => {
+              setMsgTarget({ id: 'all', role: 'all', label: 'All Drivers & Passengers' });
+              setMsgTitle('');
+              setMsgBody('');
+              setMsgCategory('admin');
+            }}
+            style={{ background: 'rgba(56,189,248,0.16)', border: '1px solid rgba(56,189,248,0.40)', borderRadius: 10, padding: '8px 14px', cursor: 'pointer', color: '#38BDF8', display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 700, fontFamily: 'inherit' }}
+          >
+            <Bell size={14} /> Broadcast Alert
+          </button>
           <button onClick={() => loadDirectory(false)} style={{ background: `${ACCENT}22`, border: `1px solid ${ACCENT}44`, borderRadius: 10, padding: '8px 14px', cursor: 'pointer', color: ACCENT, display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600, fontFamily: 'inherit' }}>
             <RefreshCw size={14} /> Refresh
           </button>
@@ -1579,13 +1621,27 @@ function UserDriverDirectory({ onToast }: { onToast: (msg: string, type: 'succes
                       <td style={{ padding: '12px 14px', color: '#94A3B8' }}>{pax.email || '—'}</td>
                       <td style={{ padding: '12px 14px', color: '#64748B', fontSize: 12 }}>{pax.created_at ? formatDate(pax.created_at) : '—'}</td>
                       <td style={{ padding: '12px 14px' }}>
-                        <button
-                          type="button"
-                          onClick={() => openEditPassenger(pax)}
-                          style={{ background: `${ACCENT}18`, border: `1px solid ${ACCENT}44`, borderRadius: 8, padding: '5px 10px', cursor: 'pointer', color: ACCENT, fontWeight: 700, fontSize: 11, display: 'inline-flex', alignItems: 'center', gap: 4, fontFamily: 'inherit' }}
-                        >
-                          <Pencil size={12} /> Edit
-                        </button>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <button
+                            type="button"
+                            onClick={() => openEditPassenger(pax)}
+                            style={{ background: `${ACCENT}18`, border: `1px solid ${ACCENT}44`, borderRadius: 8, padding: '5px 10px', cursor: 'pointer', color: ACCENT, fontWeight: 700, fontSize: 11, display: 'inline-flex', alignItems: 'center', gap: 4, fontFamily: 'inherit' }}
+                          >
+                            <Pencil size={12} /> Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMsgTarget({ id: String(pax.user_id || pax.id), role: 'passenger', label: pax.full_name || pax.email || 'Passenger' });
+                              setMsgTitle('');
+                              setMsgBody('');
+                              setMsgCategory('admin');
+                            }}
+                            style={{ background: 'rgba(56,189,248,0.14)', border: '1px solid rgba(56,189,248,0.35)', borderRadius: 8, padding: '5px 10px', cursor: 'pointer', color: '#38BDF8', fontWeight: 700, fontSize: 11, display: 'inline-flex', alignItems: 'center', gap: 4, fontFamily: 'inherit' }}
+                          >
+                            <Bell size={12} /> Alert
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -1661,6 +1717,18 @@ function UserDriverDirectory({ onToast }: { onToast: (msg: string, type: 'succes
                         >
                           <Pencil size={12} /> Edit
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMsgTarget({ id: String((driver as any).user_id || driver.id), role: 'driver', label: driver.fullName || 'Driver' });
+                            setMsgTitle('');
+                            setMsgBody('');
+                            setMsgCategory('admin');
+                          }}
+                          style={{ background: 'rgba(56,189,248,0.14)', border: '1px solid rgba(56,189,248,0.35)', borderRadius: 8, padding: '5px 10px', cursor: 'pointer', color: '#38BDF8', fontWeight: 700, fontSize: 11, display: 'inline-flex', alignItems: 'center', gap: 4, fontFamily: 'inherit' }}
+                        >
+                          <Bell size={12} /> Alert
+                        </button>
                         {driver.status !== 'suspended' && driver.status !== 'rejected' && (
                           <button onClick={() => handleSuspend(driver)} disabled={suspending === driver.id} style={{ background: `${DANGER}15`, border: `1px solid ${DANGER}33`, borderRadius: 8, padding: '5px 10px', cursor: suspending ? 'not-allowed' : 'pointer', color: DANGER, fontWeight: 700, fontSize: 11, display: 'inline-flex', alignItems: 'center', gap: 4, opacity: suspending === driver.id ? 0.6 : 1, fontFamily: 'inherit' }}>
                             {suspending === driver.id ? <Spinner size={12} color={DANGER} /> : <Ban size={12} />} Suspend
@@ -1675,6 +1743,62 @@ function UserDriverDirectory({ onToast }: { onToast: (msg: string, type: 'succes
           </div>
         </GlassCard>
       )}
+
+      {/* Send Message / Broadcast Alert Modal */}
+      <Modal open={!!msgTarget} onClose={() => setMsgTarget(null)} title={msgTarget ? `Send Alert · ${msgTarget.label}` : 'Send Alert'}>
+        {msgTarget && (
+          <form onSubmit={handleSendNotification} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div>
+              <label style={{ display: 'block', color: '#94A3B8', fontSize: 11, fontWeight: 700, marginBottom: 6, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                Category
+              </label>
+              <select
+                value={msgCategory}
+                onChange={e => setMsgCategory(e.target.value as 'admin' | 'safety' | 'system')}
+                style={{ width: '100%', boxSizing: 'border-box', background: 'rgba(15,23,42,0.85)', border: `1px solid ${GLASS_BORDER}`, borderRadius: 10, padding: '10px 14px', color: '#F1F5F9', fontSize: 13, outline: 'none', fontFamily: 'inherit' }}
+              >
+                <option value='admin'>Admin Message</option>
+                <option value='safety'>Safety Alert</option>
+                <option value='system'>System Notice</option>
+              </select>
+            </div>
+            <div>
+              <label style={{ display: 'block', color: '#94A3B8', fontSize: 11, fontWeight: 700, marginBottom: 6, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                Title
+              </label>
+              <input
+                type='text'
+                required
+                placeholder='e.g. Service update for Tulaku Junction'
+                value={msgTitle}
+                onChange={e => setMsgTitle(e.target.value)}
+                style={{ width: '100%', boxSizing: 'border-box', background: 'rgba(15,23,42,0.85)', border: `1px solid ${GLASS_BORDER}`, borderRadius: 10, padding: '10px 14px', color: '#F1F5F9', fontSize: 13, outline: 'none', fontFamily: 'inherit' }}
+              />
+            </div>
+            <div>
+              <label style={{ display: 'block', color: '#94A3B8', fontSize: 11, fontWeight: 700, marginBottom: 6, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                Message
+              </label>
+              <textarea
+                rows={4}
+                required
+                placeholder='Write the message to deliver in real time…'
+                value={msgBody}
+                onChange={e => setMsgBody(e.target.value)}
+                style={{ width: '100%', boxSizing: 'border-box', background: 'rgba(15,23,42,0.85)', border: `1px solid ${GLASS_BORDER}`, borderRadius: 10, padding: '10px 14px', color: '#F1F5F9', fontSize: 13, outline: 'none', resize: 'vertical', fontFamily: 'inherit' }}
+              />
+            </div>
+            <div style={{ display: 'flex', gap: 10, marginTop: 4 }}>
+              <button type='button' onClick={() => setMsgTarget(null)} style={{ flex: 1, background: 'rgba(100,116,139,0.15)', border: `1px solid ${GLASS_BORDER}`, borderRadius: 10, padding: '11px', color: '#CBD5E1', fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>
+                Cancel
+              </button>
+              <button type='submit' disabled={sendingMsg} style={{ flex: 1, background: '#38BDF8', border: 'none', borderRadius: 10, padding: '11px', color: '#0F172A', fontWeight: 800, cursor: sendingMsg ? 'not-allowed' : 'pointer', opacity: sendingMsg ? 0.7 : 1, fontFamily: 'inherit' }}>
+                {sendingMsg ? 'Sending…' : 'Send Alert'}
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
 
       {/* Edit Passenger Modal */}
       <Modal open={!!editingPassenger} onClose={() => { setEditingPassenger(null); setPaxSaveError(null); }} title='Edit Passenger'>
