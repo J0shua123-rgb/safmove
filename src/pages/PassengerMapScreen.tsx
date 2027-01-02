@@ -15,6 +15,7 @@ import { ASHAIMAN_HUBS } from '../data/ashaimanHubs';
 import { LiveMapView, LiveMapViewHandle, MapPoint, RouteMetrics } from '../components/LiveMapView';
 import { LocationSearchInput } from '../components/LocationSearchInput';
 import { NotificationsDrawer, useNotifications } from '../components/NotificationsDrawer';
+import { InstallAppButton } from '../components/InstallAppButton';
 
 export const PENDING_TRIP_DRAFT_KEY = 'pending_trip_draft';
 const ONLINE_DRIVERS_CACHE_KEY = 'safmove_online_drivers_cache_v1';
@@ -2262,6 +2263,11 @@ export const PassengerMapScreen: React.FC<PassengerMapScreenProps> = ({
           </button>
         </div>
       </header>
+
+      {/* INSTALL PWA BANNER (hidden when standalone or dismissed) */}
+      <div className="px-4 pt-2 flex-shrink-0 md:max-w-md">
+        <InstallAppButton />
+      </div>
 
       {/* TAB CONTENT */}
       {activeTab === 'home'    && renderHomeView()}

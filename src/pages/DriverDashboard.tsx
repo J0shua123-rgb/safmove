@@ -41,6 +41,7 @@ import {
 import { DriverProfile, TripOrder } from '../types';
 import { MapboxMap } from '../components/MapboxMap';
 import { NotificationsDrawer, useNotifications } from '../components/NotificationsDrawer';
+import { InstallAppButton } from '../components/InstallAppButton';
 import { SOSEmergencyButton } from '../components/common/SOSEmergencyButton';
 import { SafMoveAPI, isSupabaseConfigured, supabase, getLocalDrivers, saveLocalDrivers } from '../lib/supabase';
 
@@ -475,7 +476,67 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
   const [showMsgAdminModal, setShowMsgAdminModal] = useState(false);
   const [msgAdminText, setMsgAdminText] = useState('');
   const [msgAdminSending, setMsgAdminSending] = useState(false);
+  const [checkingOrders, setCheckingOrders] = useState(false);
   const driverInbox = useNotifications(driverProfile?.id, 'driver');
+
+  // Manual "Check Available Orders" query against public.trips
+  const handleCheckOpenOrders = async () => {
+    if (checkingOrders || rideStage !== 'idle' || !isOnline) return;
+    getOrUnlockAudioCtx();
+    setCheckingOrders(true);
+    try {
+      if (!supabase) {
+        setTripToast('Offline mode — connect to check live orders.');
+        setTimeout(() => setTripToast(''), 3500);
+        return;
+      }
+      const { data, error } = await supabase
+        .from('trips')
+        .select('*')
+        .in('status', ['requested', 'pending'])
+        .order('createdAt', { ascending: false })
+        .limit(1);
+
+      if (error) throw error;
+      const trip: any = data?.[0];
+      if (!trip) {
+        setTripToast("No open orders right now. You're online and listening.");
+        setTimeout(() => setTripToast(''), 3500);
+        return;
+      }
+
+      const pickup = trip.pickupLocation || { address: 'Ashaiman Pickup', lat: 5.6944, lng: -0.0321 };
+      const dropoff = trip.dropoffLocation || { address: 'Ashaiman Destination', lat: 5.6972, lng: -0.0365 };
+      setActiveDispatch({
+        id: trip.id,
+        passengerName: trip.userName || 'Passenger',
+        passengerPhoto: `https://ui-avatars.com/api/?name=${encodeURIComponent(trip.userName || 'Passenger')}&background=FACC15&color=111827&bold=true`,
+        passengerRating: 5.0,
+        passengerPhone: trip.userPhone || '',
+        pickupAddress: pickup.address || 'Ashaiman Pickup',
+        pickupLat: pickup.lat || 5.6944,
+        pickupLng: pickup.lng || -0.0321,
+        pickupDistance: 'Nearby',
+        pickupDuration: '3 min',
+        dropoffAddress: dropoff.address || 'Ashaiman Destination',
+        dropoffLat: dropoff.lat || 5.6972,
+        dropoffLng: dropoff.lng || -0.0365,
+        tripDistance: trip.distanceKm ? `${trip.distanceKm} km` : '—',
+        tripDuration: trip.estDurationMinutes ? `${trip.estDurationMinutes} min` : '—',
+        fareAmount: Number(trip.fareGHS ?? trip.fare_amount ?? 0),
+        paymentMethod: trip.paymentMethod === 'momo' ? 'momo' : 'cash',
+        tripPin: trip.start_pin || trip.liveShareToken || '',
+        serviceType: 'okada',
+        hasHelmets: true,
+      });
+      setDispatchTimeLeft(20);
+    } catch (err: any) {
+      setTripToast(`Could not check orders: ${err?.message || 'network error'}`);
+      setTimeout(() => setTripToast(''), 4000);
+    } finally {
+      setCheckingOrders(false);
+    }
+  };
 
   const toggleOperatingHub = (hub: string) => {
     setOperatingHubs(prev => (prev.includes(hub) ? prev.filter(h => h !== hub) : [...prev, hub]));
@@ -1458,6 +1519,27 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
             }}
           >
             <div className="w-9 h-1 rounded-full bg-white/15 mx-auto" />
+            <InstallAppButton />
+            <button
+              id="dd-check-orders-btn"
+              type="button"
+              onClick={handleCheckOpenOrders}
+              disabled={checkingOrders}
+              className="w-full py-2.5 px-4 rounded-2xl font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition active:scale-[0.98] disabled:opacity-60 cursor-pointer"
+              style={{ background: YELLOW, color: '#111827', boxShadow: '0 6px 20px rgba(250,204,21,0.30)' }}
+            >
+              {checkingOrders ? (
+                <>
+                  <span className="w-3.5 h-3.5 rounded-full border-2 border-slate-950/30 border-t-slate-950 animate-spin" />
+                  Checking Open Orders…
+                </>
+              ) : (
+                <>
+                  <Navigation className="w-3.5 h-3.5" />
+                  Check Available Orders
+                </>
+              )}
+            </button>
             <div className="flex items-center justify-between px-1">
               <div className="flex items-center gap-1.5">
                 <Flame className="w-4 h-4 text-amber-400" />

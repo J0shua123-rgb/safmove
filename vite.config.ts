@@ -50,8 +50,25 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          skipWaiting: true,
+          clientsClaim: true,
+          cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg}'],
+          runtimeCaching: [
+            {
+              urlPattern: /^https:\/\/[a-z0-9-]+\.supabase\.co\/.*/i,
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /^https:\/\/api\.mapbox\.com\/.*/i,
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'mapbox-api-cache',
+                networkTimeoutSeconds: 4,
+              },
+            },
+          ],
         },
         devOptions: {
           // Disable SW in dev so localhost:3000 refreshes never stall on cached dev-dist bundles
