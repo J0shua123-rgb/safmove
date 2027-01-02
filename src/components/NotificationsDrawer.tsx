@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { Bell, X, Settings, Check, CheckCheck, Copy, Shield, Car, Megaphone, Sparkles, KeyRound } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 
@@ -22,19 +23,54 @@ export function useNotifications(recipientId: string | null | undefined, role: '
   const [items, setItems] = useState<AppNotification[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [authUid, setAuthUid] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isSupabaseConfigured || !supabase) return;
+    let cancelled = false;
+    supabase.auth.getUser().then(({ data }) => {
+      if (!cancelled && data?.user?.id) setAuthUid(data.user.id);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+
+  const matchIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (recipientId) ids.add(String(recipientId));
+    if (authUid) ids.add(String(authUid));
+    return Array.from(ids);
+  }, [recipientId, authUid]);
+
+  const isRelevantRow = useCallback((row: AppNotification) => {
+    if (row.recipient_role === 'all') return true;
+    if (row.recipient_id === 'all' && row.recipient_role === role) return true;
+    return matchIds.includes(String(row.recipient_id));
+  }, [matchIds, role]);
+
+  const dedupeById = (rows: AppNotification[]): AppNotification[] => {
+    const seen = new Set<string>();
+    const out: AppNotification[] = [];
+    for (const r of rows) {
+      if (!r?.id || seen.has(r.id)) continue;
+      seen.add(r.id);
+      out.push(r);
+    }
+    return out;
+  };
 
   const loadNotifications = useCallback(async () => {
-    if (!isSupabaseConfigured || !supabase || !recipientId) {
+    if (!isSupabaseConfigured || !supabase || matchIds.length === 0) {
       setItems([]);
       return;
     }
     setLoading(true);
     setError(null);
     try {
+      const idClauses = matchIds.map(id => `recipient_id.eq.${id}`).join(',');
       const { data, error: fetchErr } = await supabase
         .from('notifications')
         .select('*')
-        .or(`recipient_id.eq.${recipientId},recipient_id.eq.all,recipient_role.eq.all,and(recipient_role.eq.${role},recipient_id.eq.all)`)
+        .or(`${idClauses},recipient_id.eq.all,recipient_role.eq.all,and(recipient_role.eq.${role},recipient_id.eq.all)`)
         .order('created_at', { ascending: false })
         .range(0, 49);
 
@@ -47,39 +83,35 @@ export function useNotifications(recipientId: string | null | undefined, role: '
         throw fetchErr;
       }
 
-      const filtered = ((data ?? []) as AppNotification[]).filter(
-        n => n.recipient_id === recipientId || n.recipient_role === 'all' || (n.recipient_id === 'all' && n.recipient_role === role)
-      );
+      const filtered = dedupeById(((data ?? []) as AppNotification[]).filter(isRelevantRow));
       setItems(filtered);
     } catch (err: any) {
       setError(err?.message || 'Could not load notifications');
     } finally {
       setLoading(false);
     }
-  }, [recipientId, role]);
+  }, [matchIds, role, isRelevantRow]);
 
   useEffect(() => {
     loadNotifications();
-    if (!isSupabaseConfigured || !supabase || !recipientId) return;
+    if (!isSupabaseConfigured || !supabase || matchIds.length === 0) return;
 
     const channel = supabase
-      .channel(`inbox_${role}_${recipientId}`)
+      .channel(`inbox_${role}_${matchIds[0]}`)
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'notifications' },
         (payload) => {
           if (payload.eventType === 'INSERT') {
             const row = payload.new as AppNotification;
-            const relevant =
-              row.recipient_id === recipientId ||
-              row.recipient_role === 'all' ||
-              (row.recipient_id === 'all' && row.recipient_role === role);
-            if (relevant) {
-              setItems(prev => (prev.some(p => p.id === row.id) ? prev : [row, ...prev]));
+            if (isRelevantRow(row)) {
+              setItems(prev => dedupeById([row, ...prev]));
             }
           } else if (payload.eventType === 'UPDATE') {
             const row = payload.new as AppNotification;
-            setItems(prev => prev.map(p => (p.id === row.id ? { ...p, ...row } : p)));
+            if (isRelevantRow(row)) {
+              setItems(prev => dedupeById(prev.map(p => (p.id === row.id ? { ...p, ...row } : p))));
+            }
           } else if (payload.eventType === 'DELETE') {
             const oldRow = payload.old as { id?: string };
             if (oldRow?.id) setItems(prev => prev.filter(p => p.id !== oldRow.id));
@@ -91,30 +123,30 @@ export function useNotifications(recipientId: string | null | undefined, role: '
     return () => {
       supabase?.removeChannel(channel);
     };
-  }, [recipientId, role, loadNotifications]);
+  }, [matchIds, role, loadNotifications, isRelevantRow]);
 
   const markAsRead = useCallback(async (id: string) => {
     setItems(prev => prev.map(n => (n.id === id ? { ...n, is_read: true } : n)));
-    if (!isSupabaseConfigured || !supabase || !recipientId) return;
+    if (!isSupabaseConfigured || !supabase || matchIds.length === 0) return;
     await supabase
       .from('notifications')
       .update({ is_read: true })
       .eq('id', id)
-      .eq('recipient_id', recipientId)
+      .in('recipient_id', matchIds)
       .then(() => {});
-  }, [recipientId]);
+  }, [matchIds]);
 
   const markAllRead = useCallback(async () => {
-    const unreadIds = items.filter(n => !n.is_read && n.recipient_id === recipientId).map(n => n.id);
+    const unreadIds = items.filter(n => !n.is_read && matchIds.includes(String(n.recipient_id))).map(n => n.id);
     setItems(prev => prev.map(n => ({ ...n, is_read: true })));
-    if (!isSupabaseConfigured || !supabase || !recipientId || unreadIds.length === 0) return;
+    if (!isSupabaseConfigured || !supabase || matchIds.length === 0 || unreadIds.length === 0) return;
     await supabase
       .from('notifications')
       .update({ is_read: true })
       .in('id', unreadIds)
-      .eq('recipient_id', recipientId)
+      .in('recipient_id', matchIds)
       .then(() => {});
-  }, [items, recipientId]);
+  }, [items, matchIds]);
 
   const unreadCount = useMemo(() => items.filter(n => !n.is_read).length, [items]);
 
@@ -161,6 +193,11 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
   const [filter, setFilter] = useState<'all' | 'unread' | 'trips' | 'admin'>('all');
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
+  // Always fetch latest persisted notifications whenever the drawer opens
+  useEffect(() => {
+    if (open) onRefresh();
+  }, [open, onRefresh]);
+
   if (!open) return null;
 
   const filtered = items.filter(n => {
@@ -187,9 +224,10 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
     }
   };
 
-  return (
+  const drawerNode = (
     <div
-      className="fixed inset-0 z-[120] flex items-end sm:items-stretch sm:justify-end bg-black/70 backdrop-blur-sm"
+      className="fixed inset-0 z-[9999] flex items-end sm:items-stretch sm:justify-end bg-black/75 backdrop-blur-sm"
+      style={{ isolation: 'isolate' }}
       onClick={onClose}
     >
       <div
@@ -355,4 +393,6 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(drawerNode, document.body) : drawerNode;
 };

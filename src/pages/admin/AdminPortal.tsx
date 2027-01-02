@@ -1261,14 +1261,20 @@ function UserDriverDirectory({ onToast }: { onToast: (msg: string, type: 'succes
     setSendingMsg(true);
     try {
       if (!isSupabaseConfigured || !supabase) throw new Error('Supabase is not configured.');
-      const { error } = await supabase.from('notifications').insert({
-        recipient_id: msgTarget.id,
-        recipient_role: msgTarget.role,
-        category: msgCategory,
-        title: msgTitle.trim(),
-        body: msgBody.trim(),
-      });
+      const { data: inserted, error } = await supabase
+        .from('notifications')
+        .insert({
+          recipient_id: msgTarget.id,
+          recipient_role: msgTarget.role,
+          category: msgCategory,
+          title: msgTitle.trim(),
+          body: msgBody.trim(),
+          is_read: false,
+        })
+        .select('id')
+        .single();
       if (error) throw error;
+      if (!inserted?.id) throw new Error('Alert was not persisted in Supabase.');
       onToast(`✅ Alert sent to ${msgTarget.label}`, 'success');
       setMsgTarget(null);
       setMsgTitle('');
