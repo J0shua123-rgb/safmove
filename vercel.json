@@ -1,6 +1,9 @@
 {
   "rewrites": [
-    { "source": "/(.*)", "destination": "/index.html" }
+    {
+      "source": "/((?!manifest\\.webmanifest|sw\\.js|workbox-.*|.*\\.png|.*\\.svg|.*\\.ico).*)",
+      "destination": "/index.html"
+    }
   ],
   "headers": [
     {
